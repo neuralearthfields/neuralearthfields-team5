@@ -102,7 +102,7 @@ def main():
     runs = []
     for name in names:
         s = json.loads((Path("outputs") / name / "summary.json").read_text())
-        model = build_model(argparse.Namespace(**s)).to(device).eval()
+        model = build_model(s).to(device).eval()
         model.load_state_dict(torch.load(Path("outputs") / name / "model.pt", map_location=device))
         acc = float((predict(model, test_x, device) == test_y).float().mean())
         runs.append({**s, "name": name, "test_accuracy": acc, "model": model})
@@ -137,7 +137,7 @@ def main():
     sel = torch.randperm(len(train_y), generator=g)[: args.map_points]
     map_x = train_x[sel]
     maps = [("Ground truth (WorldCover)", train_y[sel])]
-    maps += [(f"{r['name']}  (L={r['degree']})", predict(r["model"], map_x, device)) for r in runs]
+    maps += [(r["name"], predict(r["model"], map_x, device)) for r in runs]
 
     ncols = 2
     nrows = 1 + (len(maps) + ncols - 1) // ncols
@@ -145,7 +145,7 @@ def main():
     gs = fig.add_gridspec(nrows, ncols, height_ratios=[1.0] + [1.15] * (nrows - 1))
 
     ax = fig.add_subplot(gs[0, :])
-    labels = list(baselines) + [f"SH L={r['degree']} ({r['network']})" for r in runs]
+    labels = list(baselines) + [r["name"] for r in runs]
     values = list(baselines.values()) + [r["test_accuracy"] for r in runs]
     colors = [BASELINE_COLOR] * len(baselines) + [MODEL_COLOR] * len(runs)
     y = np.arange(len(labels))[::-1]

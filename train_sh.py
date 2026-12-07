@@ -5,12 +5,17 @@
 Usage:
     uv run python train_sh.py --degree 20
     uv run python train_sh.py --degree 40 --network mlp --steps 30000
+    uv run python train_sh.py --preset satclip --legendre-polys 40          # as in SatCLIP
+    uv run python train_sh.py --preset satclip --legendre-polys 40 --dropout 0
 
+Presets (PRESETS below) only change defaults; any flag given explicitly wins.
 Outputs land in outputs/<name>/: model.onnx, submission.zip, metrics.csv, summary.json.
 """
 
 import argparse
 import copy
+import hashlib
+import itertools
 import json
 import math
 import time
@@ -27,6 +32,16 @@ from torch import nn
 
 CLASS_CODES = np.array([10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 100], dtype="uint8")
 NUM_CLASSES = len(CLASS_CODES)
+
+PRESETS = {
+    # SatCLIP location encoder (github.com/microsoft/satclip, location_encoder.py):
+    # its SH convention, SirenNet(w0=1, w0_initial=30, dropout=True -> p=0.5) with a
+    # SIREN-initialised linear last layer, capacity 256, 2 hidden layers.
+    "satclip": dict(
+        sh="satclip", network="siren", hidden=256, layers=2,
+        w0=1.0, w0_initial=30.0, siren_head=True, dropout=0.5,
+    ),
+}  # fmt: skip
 
 
 # --------------------------------------------------------------------------- data
@@ -46,12 +61,19 @@ class SphericalHarmonics(nn.Module):
     Uses the fully normalised associated-Legendre recurrence, vectorised over m,
     so it is numerically stable in float32 up to high degrees and exports to ONNX
     with only elementwise ops (L+1 loop iterations, unrolled at export time).
+
+    satclip=False: features have mean square 1 over the sphere; order is all cos
+        terms (m >= 0) by l, then all sin terms (m >= 1) by l.
+    satclip=True: identical to SatCLIP's closed-form SH (theta = lat + 90°,
+        phi = lon + 180°, Condon-Shortley phase, orthonormal 1/sqrt(4 pi) scaling,
+        order m = -l..l per l). Same function space; only signs, scale and order differ.
     """
 
-    def __init__(self, degree):
+    def __init__(self, degree, satclip=False):
         super().__init__()
         L = degree
         self.degree = L
+        self.satclip = satclip
         m = torch.arange(L + 1, dtype=torch.float64)
         # P̄_m^m = c_m sin(theta)^m with c_m = prod_{k=1..m} sqrt((2k+1)/(2k)), c_0 = 1
         c = torch.ones(L + 1, dtype=torch.float64)
@@ -64,20 +86,27 @@ class SphericalHarmonics(nn.Module):
             for mm in range(l):
                 a[l, mm] = math.sqrt((4 * l * l - 1) / (l * l - mm * mm))
                 b[l, mm] = math.sqrt(max(0.0, ((l - 1) ** 2 - mm * mm) / (4 * (l - 1) ** 2 - 1)))
-        # Index of each (l, m) feature in the flattened [l, m] grid of cos/sin parts.
-        cos_idx, sin_idx = [], []
-        for l in range(L + 1):
-            cos_idx += [l * (L + 1) + mm for mm in range(l + 1)]
-            sin_idx += [l * (L + 1) + mm for mm in range(1, l + 1)]
         scale = torch.full((L + 1,), math.sqrt(2.0), dtype=torch.float64)
         scale[0] = 1.0  # m = 0 has no sqrt(2)
+        # Features are picked from [cos grid | sin grid], entry (l, m) at l*(L+1)+m.
+        cos = lambda l, mm: l * (L + 1) + mm
+        sin = lambda l, mm: (L + 1) ** 2 + l * (L + 1) + mm
+        if satclip:
+            scale *= (-1.0) ** m / math.sqrt(4 * math.pi)
+            idx = [
+                f(l, mm)
+                for l in range(L + 1)
+                for f, mm in [(sin, k) for k in range(l, 0, -1)] + [(cos, k) for k in range(l + 1)]
+            ]
+        else:
+            idx = [cos(l, mm) for l in range(L + 1) for mm in range(l + 1)]
+            idx += [sin(l, mm) for l in range(L + 1) for mm in range(1, l + 1)]
         self.register_buffer("m", m.float(), persistent=False)
         self.register_buffer("c", c.float(), persistent=False)
         self.register_buffer("a", a.float(), persistent=False)
         self.register_buffer("ab", (a * b).float(), persistent=False)
         self.register_buffer("scale", scale.float(), persistent=False)
-        self.register_buffer("cos_idx", torch.tensor(cos_idx), persistent=False)
-        self.register_buffer("sin_idx", torch.tensor(sin_idx), persistent=False)
+        self.register_buffer("idx", torch.tensor(idx), persistent=False)
 
     @property
     def out_dim(self):
@@ -88,6 +117,8 @@ class SphericalHarmonics(nn.Module):
         lon, lat = rad[:, 0:1], rad[:, 1:2]
         x = lat.sin()  # cos(colatitude)
         s = lat.cos().clamp_min(0)  # sin(colatitude) >= 0
+        if self.satclip:  # cos(lat + 90°) = -sin(lat); phi = lon + 180°
+            x, lon = -x, lon + torch.pi
         pmm = self.c * s.pow(self.m)  # [B, L+1], P̄_m^m
         onehot = torch.eye(self.degree + 1, device=coords.device, dtype=coords.dtype)
         prev2 = torch.zeros_like(pmm)
@@ -101,9 +132,7 @@ class SphericalHarmonics(nn.Module):
         mlon = lon * self.m  # [B, L+1]
         cos_part = (p * mlon.cos().unsqueeze(1)).flatten(1)
         sin_part = (p * mlon.sin().unsqueeze(1)).flatten(1)
-        return torch.cat(
-            (cos_part.index_select(1, self.cos_idx), sin_part.index_select(1, self.sin_idx)), 1
-        )
+        return torch.cat((cos_part, sin_part), 1).index_select(1, self.idx)
 
 
 # ---------------------------------------------------------------------- networks
@@ -124,16 +153,26 @@ def siren_layer(dim_in, dim_out, w0, first):
     return layer
 
 
-def build_model(args):
-    enc = SphericalHarmonics(args.degree)
-    dims = [enc.out_dim] + [args.hidden] * args.layers
+def build_model(cfg):
+    """cfg: argparse namespace or summary.json dict; options added later get defaults."""
+    defaults = vars(make_parser().parse_args([]))
+    cfg = {**defaults, **(vars(cfg) if isinstance(cfg, argparse.Namespace) else cfg)}
+    enc = SphericalHarmonics(cfg["degree"], satclip=cfg["sh"] == "satclip")
+    dims = [enc.out_dim] + [cfg["hidden"]] * cfg["layers"]
+    w0, w0_first = cfg["w0"], cfg["w0_initial"] or cfg["w0"]
     layers = [enc]
-    for i, (d_in, d_out) in enumerate(zip(dims[:-1], dims[1:])):
-        if args.network == "siren":
-            layers += [siren_layer(d_in, d_out, args.w0, first=i == 0), Sine(args.w0)]
+    for i, (d_in, d_out) in enumerate(itertools.pairwise(dims)):
+        if cfg["network"] == "siren":
+            w = w0_first if i == 0 else w0
+            layers += [siren_layer(d_in, d_out, w, first=i == 0), Sine(w)]
         else:
             layers += [nn.Linear(d_in, d_out), nn.ReLU()]
-    layers.append(nn.Linear(dims[-1], NUM_CLASSES))
+        if cfg["dropout"]:
+            layers.append(nn.Dropout(cfg["dropout"]))
+    if cfg["siren_head"]:
+        layers.append(siren_layer(dims[-1], NUM_CLASSES, w0, first=False))
+    else:
+        layers.append(nn.Linear(dims[-1], NUM_CLASSES))
     return nn.Sequential(*layers)
 
 
@@ -166,13 +205,23 @@ def export(model, out):
         archive.write(out / "model.onnx", arcname="model.onnx")
 
 
-def main():
+def make_parser():
     p = argparse.ArgumentParser()
+    p.add_argument("--preset", choices=list(PRESETS), help="sets defaults; explicit flags win")
+    # encoder
     p.add_argument("--degree", type=int, default=20, help="max SH degree L ((L+1)^2 features)")
+    p.add_argument("--legendre-polys", type=int, help="SatCLIP naming: N polys = --degree N-1")
+    p.add_argument("--sh", choices=["ours", "satclip"], default="ours", help="SH convention")
+    # network
     p.add_argument("--network", choices=["siren", "mlp"], default="siren")
     p.add_argument("--hidden", type=int, default=512)
     p.add_argument("--layers", type=int, default=3, help="number of hidden layers")
     p.add_argument("--w0", type=float, default=1.0, help="SIREN frequency")
+    p.add_argument("--w0-initial", type=float, help="SIREN frequency of the first layer (default w0)")
+    p.add_argument("--siren-head", action=argparse.BooleanOptionalAction, default=False,
+                   help="SIREN init for the output layer (as SatCLIP)")  # fmt: skip
+    p.add_argument("--dropout", type=float, default=0.0, help="after each hidden layer")
+    # training
     p.add_argument("--steps", type=int, default=20000)
     p.add_argument("--batch-size", type=int, default=16384)
     p.add_argument("--lr", type=float, default=1e-3)
@@ -180,9 +229,32 @@ def main():
     p.add_argument("--eval-every", type=int, default=1000)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--data", type=Path, default=Path("data"))
-    p.add_argument("--name", default=None, help="run name (default from settings)")
+    p.add_argument("--name", default=None, help="run name (default: settings + config hash)")
+    return p
+
+
+def parse_args():
+    p = make_parser()
+    preset = p.parse_known_args()[0].preset
+    if preset:
+        p.set_defaults(**PRESETS[preset])
     args = p.parse_args()
-    name = args.name or f"sh{args.degree}_{args.network}_h{args.hidden}x{args.layers}"
+    if args.legendre_polys is not None:
+        args.degree = args.legendre_polys - 1
+    del args.legendre_polys  # --degree is the single source of truth
+    return args
+
+
+def run_name(args):
+    """Readable prefix + hash of every setting, so variants never overwrite each other."""
+    cfg = {k: v for k, v in vars(args).items() if k not in ("name", "data", "eval_every")}
+    digest = hashlib.sha1(json.dumps(cfg, sort_keys=True, default=str).encode()).hexdigest()[:6]
+    return f"{args.preset or 'sh'}{args.degree}_{args.network}_h{args.hidden}x{args.layers}_{digest}"
+
+
+def main():
+    args = parse_args()
+    name = args.name or run_name(args)
     out = Path("outputs") / name
     out.mkdir(parents=True, exist_ok=True)
 
@@ -212,7 +284,7 @@ def main():
     log.write("step,train_loss,train_acc_batch,test_acc,lr,elapsed_s\n")
     n = len(train_y)
     perm, pos = torch.randperm(n, device=device), 0
-    t0, run_loss, run_acc = time.time(), 0.0, 0.0
+    t0 = time.time()
     for step in range(1, args.steps + 1):
         if pos + args.batch_size > n:
             perm, pos = torch.randperm(n, device=device), 0
@@ -228,7 +300,6 @@ def main():
         loss.backward()
         opt.step()
         sched.step()
-        run_loss += loss.item() if step % 50 == 0 else 0.0
         if step % args.eval_every == 0 or step == args.steps:
             model.eval()
             test_acc = (predict(model, test_x) == test_y).float().mean().item()

@@ -1,0 +1,6 @@
+# SatCLIP setup vs. our default encoder/network, at SatCLIP's L = 10 and 40.
+--preset satclip --legendre-polys 10
+--preset satclip --legendre-polys 40
+--preset satclip --legendre-polys 40 --dropout 0
+--legendre-polys 10
+--legendre-polys 40
