@@ -59,7 +59,8 @@ OUT = Path(_env("OUT", "outputs"))
 CACHE = OUT / "aef_cache"
 RAW = CACHE / "raw"
 LOG = CACHE / "fetch_log.jsonl"
-PLACES = {"train": OUT / "places_train.npy", "fresh": OUT / "places_fresh.npy"}
+SET = _env("SET", "")                              # a word in the names of the places files, for a second, larger set
+PLACES = {"train": OUT / f"places_train{SET}.npy"} if SET else {"train": OUT / "places_train.npy", "fresh": OUT / "places_fresh.npy"}
 BASE_URL = "https://data.source.coop/tge-labs/aef/v1/annual/"
 INDEX_URL = BASE_URL + "aef_index.parquet"
 USER_AGENT = "aef-coarse-reader"
@@ -371,55 +372,63 @@ _log_lock = threading.Lock()
 
 
 def fetch_one(i: int, url: str) -> dict:
+    """Make sure the raw bytes of one file on disk reach far enough for the wanted layers. Out the bytes fetched."""
     target = RAW / f"{i}.bin"
     t0 = time.perf_counter()
     if target.exists():
-        data = target.read_bytes()
+        size = target.stat().st_size
+        with open(target, "rb") as f:
+            head = f.read(min(size, 400_000))          # the layer tables sit in the first 88 KB
+        need = bytes_needed(parse_layers(head), LEVELS)
+        if size >= need:
+            return {"file": i, "fetched": 0}
+        data = target.read_bytes()                     # too short for a finer layer, so it gets its missing end
         fetched = 0
     else:
         data = http_get(url, 0, FIRST_BYTES - 1)
         fetched = len(data)
-    layers = parse_layers(data)
-    need = bytes_needed(layers, LEVELS)
-    if need > len(data):                              # a busy square packs worse and needs a second, exact request
+        need = bytes_needed(parse_layers(data), LEVELS)
+    if need > len(data):
         more = http_get(url, len(data), need - 1)
         data, fetched = data + more, fetched + len(more)
         if len(data) < need:
             raise RuntimeError(f"{url}: got {len(data)} of {need} bytes")
-    if fetched:
-        tmp = target.with_suffix(".part")
-        tmp.write_bytes(data)
-        tmp.replace(target)
-        line = {"file": i, "url": url, "bytes": len(data), "fetched": fetched, "seconds": round(time.perf_counter() - t0, 3),
-                "sha1": hashlib.sha1(data).hexdigest(), "when": time.strftime("%Y-%m-%d %H:%M:%S")}
-        with _log_lock, open(LOG, "a", encoding="utf-8") as f:
-            f.write(json.dumps(line) + "\n")
-            f.flush()
+    tmp = target.with_suffix(".part")
+    tmp.write_bytes(data)
+    tmp.replace(target)
+    line = {"file": i, "url": url, "bytes": len(data), "fetched": fetched, "seconds": round(time.perf_counter() - t0, 3),
+            "sha1": hashlib.sha1(data).hexdigest(), "when": time.strftime("%Y-%m-%d %H:%M:%S")}
+    with _log_lock, open(LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(line) + "\n")
+        f.flush()
     return {"file": i, "fetched": fetched}
 
 
 def fetch_all(needed: np.ndarray, idx: dict) -> None:
     RAW.mkdir(parents=True, exist_ok=True)
-    todo = [int(i) for i in needed if not (RAW / f"{int(i)}.bin").exists()]
-    print(f"fetch: {len(needed):,} files are needed, {len(needed) - len(todo):,} are on disk already, {len(todo):,} to fetch "
-          f"with {FETCH_THREADS} threads, about {len(todo) * FIRST_BYTES / 1e9:.1f} GB")
+    todo = [int(i) for i in needed]
+    print(f"fetch: {len(todo):,} files are needed for the layers {LEVELS}. A file on disk that already reaches far enough is kept, "
+          f"the others are fetched or get their missing end, with {FETCH_THREADS} threads", flush=True)
     t0 = time.perf_counter()
     last = t0
-    done = total = 0
+    done = total = touched = 0
     failed = []
     with ThreadPoolExecutor(max_workers=FETCH_THREADS) as pool:
         jobs = {pool.submit(fetch_one, i, file_url(idx, i)): i for i in todo}
         for job in as_completed(jobs):
             try:
-                total += job.result()["fetched"]
+                got = job.result()["fetched"]
+                total += got
+                touched += got > 0
             except Exception as exc:                  # keep going, the failures are listed at the end
                 failed.append((jobs[job], repr(exc)[:200]))
             done += 1
             now = time.perf_counter()
             if now - last > 60.0 or done == len(todo):
                 rate = done / (now - t0)
-                print(f"fetch: {done:,}/{len(todo):,} files | {rate:.1f} files per second | {total / 1e6 / (now - t0):.1f} MB per second | "
-                      f"about {(len(todo) - done) / max(rate, 1e-9) / 60:.0f} min left | failed {len(failed)}", flush=True)
+                print(f"fetch: {done:,}/{len(todo):,} files checked | {touched:,} fetched or extended | {total / 1e9:.1f} GB | "
+                      f"{total / 1e6 / (now - t0):.1f} MB per second | about {(len(todo) - done) / max(rate, 1e-9) / 60:.0f} min left | "
+                      f"failed {len(failed)}", flush=True)
                 last = now
     if failed:
         print("fetch: these files failed, run the program again to retry them:")
@@ -434,11 +443,19 @@ def fetch_all(needed: np.ndarray, idx: dict) -> None:
 # ---------------------------------------------------------------------------------------------------------
 def sample_all(name: str, lonlat: np.ndarray, fid: np.ndarray, east: np.ndarray, north: np.ndarray, idx: dict) -> None:
     n = len(lonlat)
-    outs = {lv: np.lib.format.open_memmap(OUT / f"aef_{name}_L{lv}.npy", mode="w+", dtype=np.int8, shape=(n, 64)) for lv in LEVELS}
-    valid = np.lib.format.open_memmap(OUT / f"aef_{name}_valid.npy", mode="w+", dtype=np.uint8, shape=(n, len(LEVELS)))
     order = np.argsort(fid, kind="stable")
     sorted_fid = fid[order]
     files = np.unique(sorted_fid[sorted_fid >= 0])
+    # Before anything is written, check on the first file that the raw bytes hold every wanted layer.
+    first = RAW / f"{int(files[0])}.bin"
+    if not first.exists() or first.stat().st_size < bytes_needed(parse_layers(first.read_bytes()[:400_000]), LEVELS):
+        sys.exit(f"the raw bytes on disk do not reach the layers {LEVELS}. Run the fetch step first (AEF_PHASE=all).")
+    # The results go to new names and are swapped in at the very end. A run that fails leaves the old files as they were.
+    final = {lv: OUT / f"aef_{name}{SET}_L{lv}.npy" for lv in LEVELS}
+    final_valid = OUT / f"aef_{name}{SET}_valid.npy"
+    part = lambda path: path.with_name(path.name + ".part")
+    outs = {lv: np.lib.format.open_memmap(part(final[lv]), mode="w+", dtype=np.int8, shape=(n, 64)) for lv in LEVELS}
+    valid = np.lib.format.open_memmap(part(final_valid), mode="w+", dtype=np.uint8, shape=(n, len(LEVELS)))
     starts = np.searchsorted(sorted_fid, files, side="left")
     ends = np.searchsorted(sorted_fid, files, side="right")
     shown = threading.Event()
@@ -483,11 +500,21 @@ def sample_all(name: str, lonlat: np.ndarray, fid: np.ndarray, east: np.ndarray,
             if now - last > 60.0 or done == len(files):
                 print(f"sample {name}: {done:,}/{len(files):,} files | {done / (now - t0):.1f} files per second | {rows_done:,} places", flush=True)
                 last = now
-    for arr in list(outs.values()) + [valid]:
+    share = np.asarray(valid).mean(axis=0) * 100
+    maps = list(outs.values()) + [valid]
+    outs.clear()
+    valid = None
+    for arr in maps:                                  # write everything out and close the files before they are renamed
         arr.flush()
-    share = valid[:].mean(axis=0) * 100
+        handle = getattr(arr, "_mmap", None)
+        if handle is not None:
+            handle.close()
+    del maps
     print(f"sample {name}: places with data " + ", ".join(f"layer {lv} {s:.2f} %" for lv, s in zip(LEVELS, share))
           + f" | places not covered by any file {100 * float((fid < 0).mean()):.2f} %")
+    for lv in LEVELS:
+        os.replace(part(final[lv]), final[lv])
+    os.replace(part(final_valid), final_valid)
 
 
 def main() -> None:
