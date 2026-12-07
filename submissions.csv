@@ -1,0 +1,4 @@
+time,name,path,commit,description,status,efficiency,P_size_mb,E_errors,interpolator
+2026-12-07T21:02:36,team5-harmonics16-vote-01,outputs/implicit_harmonics_256x3.zip,d7ad1ec-dirty,"commit HASH, harmonics 16, sine 256x3, taught by the neighbour vote",SUCCESS,2297031235216.7964,0.796299,1515596,0.7191968767875071
+2026-12-07T21:48:12,team5-learned-waves-01,outputs/implicit_learned_256x3_learned.zip,0e1f3ba-dirty,"commit HASH, 512 trained waves, sine 256x3, taught by the neighbour vote",SUCCESS,2095571816882.0095,1.00959,1447609,0.72562790251161
+2026-12-07T21:57:31,team5-learned-waves-2048-01,outputs/implicit_learned_256x3_learned-2048.zip,0e1f3ba-dirty,"commit HASH, 2048 trained waves, sine 256x3, taught by the neighbour vote",SUCCESS,1934775285446.5146,2.514755,1390962,0.7297729190916764
