@@ -1,0 +1,2 @@
+time,name,path,commit,description,status,efficiency,P_size_mb,E_errors,interpolator
+2026-12-07T18:51:17,sh40-siren-v1,outputs/sh40_siren_h512x3/submission.zip,1f990a8,"SH L=40, SIREN 512x3",SUCCESS,2139315769605.9172,5.917158,1462640,0.7269509078036313
