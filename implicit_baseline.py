@@ -20,6 +20,7 @@
 #    |  waves      x, y, z plus their sine and       75 numbers   |
 #    |             cosine at 12 doubling scales                   |
 #    |  random     waves in 256 random directions   512 numbers   |
+#    |  learned    512 waves that are trained       512 numbers   |
 #    +--------------------+---------------------------------------+
 #                         |
 #              sine layer, 256 wide, factor 30
@@ -61,9 +62,11 @@
 # **What it does.** Installs missing packages, picks the graphics card, and holds every switch of the notebook. A machine without `onnxruntime` gets version 1.22.0, the one the grader runs.
 #
 # **The switches**
-# - `RUNS`. The list of positional encodings to train, one training per entry. The kinds are `"wrap"`, `"direct"`, `"harmonics"`, `"waves"` and `"random"`. Two kinds can be joined with a plus, for example `"harmonics+waves"`.
-# - `SH_DEGREES`, `WAVE_SCALES`, `RANDOM_DIRECTIONS`. The size of each encoding.
-# - `WIDTH`, `DEPTH`, `FIRST_FACTOR`, `SHORTCUT`. The sine network behind the encoding.
+# - `RUNS`. The list of positional encodings to train, one training per entry. The kinds are `"wrap"`, `"direct"`, `"harmonics"`, `"waves"`, `"random"` and `"learned"`. Two kinds can be joined with a plus, for example `"harmonics+waves"`.
+# - `SH_DEGREES`, `WAVE_SCALES`, `RANDOM_DIRECTIONS`, `LEARNED_WAVES`. The size of each encoding.
+# - `WIDTH`, `DEPTH`, `FIRST_FACTOR`, `SHORTCUT`, `SIREN_INIT`. The sine network behind the encoding. `SIREN_INIT = True` starts the sine layers with the weights sine networks are designed for.
+# - `TAG`. A short word that is added to the file name and the table. Give every job its own, so two jobs never write the same file.
+# - `SAVE_PLACES`, `TEACHER_FILE`. The first saves the places and the vote for another program. The second loads class shares from another teacher, for the same places in the same order.
 # - `TEACHER_POWER`, `TEACHER_SMOOTH_SPACINGS`, `N_NEAR`, `N_EVEN`, `N_FRESH`. The neighbour vote and the places it is asked at. These are the values of our tested runs, so the agreement numbers can be set against them.
 # - `STEPS`, `BATCH`, `LR`, `LR_END`, `WEIGHT_DECAY`. The training.
 #
@@ -71,7 +74,7 @@
 #
 # On Colab pick a T4 with High-RAM. Its 8 processor cores make the vote and the checks faster.
 #
-# **On a Slurm cluster.** The same cells are in `implicit_baseline.py`, and `run_baseline.sbatch` puts it in the queue. A batch job can set the list of runs with the variable `BASELINE_RUNS`. The packages must be installed before the job starts, because a compute node may have no internet. If one is missing, this cell stops and prints the command to install it.
+# **On a Slurm cluster.** The same cells are in `implicit_baseline.py`, and `run_baseline.sbatch` puts it in the queue. A batch job can set the list of runs with the variable `BASELINE_RUNS`, and every other switch the same way, for example `BASELINE_WIDTH=512` or `BASELINE_SIREN_INIT=1`. The packages must be installed before the job starts, because a compute node may have no internet. If one is missing, this cell stops and prints the command to install it.
 
 # %%
 # Cell 1 — Setup and settings (needs a graphics card, a T4 is enough)
@@ -127,7 +130,7 @@ if DEVICE.type != "cuda":
 N_CORES = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
 
 # ---- What to run. One training per entry, the vote is asked only once. ----
-# Kinds are "wrap", "direct", "harmonics", "waves" and "random". Join two with a plus, for example "harmonics+waves".
+# Kinds are "wrap", "direct", "harmonics", "waves", "random" and "learned". Join two with a plus, for example "harmonics+waves".
 RUNS = ["harmonics"]
 if os.environ.get("BASELINE_RUNS"):       # a batch job can set the list without a change to this file
     RUNS = os.environ["BASELINE_RUNS"].replace(",", " ").split()
@@ -136,12 +139,14 @@ if os.environ.get("BASELINE_RUNS"):       # a batch job can set the list without
 SH_DEGREES = 16                 # "harmonics", number of degrees. Gives SH_DEGREES squared numbers per place
 WAVE_SCALES = 12                # "waves", number of doubling scales. 12 reaches waves of about 6 km, 15 about 0.8 km
 RANDOM_DIRECTIONS = 256         # "random", number of random wave directions, lengths spread over the range of "waves"
+LEARNED_WAVES = 512             # "learned", number of waves whose direction, length and shift are trained with the network
 
 # ---- The sine network ----
 WIDTH = 256                     # numbers per layer
 DEPTH = 3                       # number of sine layers
 FIRST_FACTOR = 30.0             # the first layer multiplies by this, so it can draw fast waves from slow inputs
 SHORTCUT = False                # True adds each later layer's input to its output, which helps deeper networks
+SIREN_INIT = False              # True starts the sine layers with the weights sine networks are designed for
 
 # ---- The teacher and the places (the values of our tested runs) ----
 TEACHER_POWER = 1.0             # the vote weighs a neighbour with 1 / (d + smooth)^power
@@ -156,7 +161,34 @@ BATCH = 32_768
 LR = 2e-3                       # the learning rate at the start. It falls to LR_END along a cosine curve
 LR_END = 1e-4
 WEIGHT_DECAY = 1e-5
-print(f"Device {DEVICE} | processor cores {N_CORES} | onnxruntime {onnxruntime.__version__} | runs {RUNS}")
+TAG = ""                        # a short word added to the file name and the table, to tell jobs apart
+
+
+def _from_job(name: str, default, kind):
+    """A batch job can change a setting without a change to this file, for example BASELINE_WIDTH=512."""
+    raw = os.environ.get("BASELINE_" + name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() in ("1", "true", "yes") if kind is bool else kind(raw)
+
+
+SH_DEGREES = _from_job("SH_DEGREES", SH_DEGREES, int)
+WAVE_SCALES = _from_job("WAVE_SCALES", WAVE_SCALES, int)
+RANDOM_DIRECTIONS = _from_job("RANDOM_DIRECTIONS", RANDOM_DIRECTIONS, int)
+LEARNED_WAVES = _from_job("LEARNED_WAVES", LEARNED_WAVES, int)
+WIDTH = _from_job("WIDTH", WIDTH, int)
+DEPTH = _from_job("DEPTH", DEPTH, int)
+FIRST_FACTOR = _from_job("FIRST_FACTOR", FIRST_FACTOR, float)
+SHORTCUT = _from_job("SHORTCUT", SHORTCUT, bool)
+SIREN_INIT = _from_job("SIREN_INIT", SIREN_INIT, bool)
+STEPS = _from_job("STEPS", STEPS, int)
+BATCH = _from_job("BATCH", BATCH, int)
+LR = _from_job("LR", LR, float)
+TAG = _from_job("TAG", TAG, str)
+SAVE_PLACES = _from_job("SAVE_PLACES", False, bool)       # True writes the places and the vote to outputs/, for another program
+TEACHER_FILE = _from_job("TEACHER_FILE", "", str)         # class shares from another teacher, for the same places in the same order
+print(f"Device {DEVICE} | processor cores {N_CORES} | onnxruntime {onnxruntime.__version__} | runs {RUNS} | "
+      f"net {WIDTH}x{DEPTH} | steps {STEPS:,} | proper sine start {SIREN_INIT} | tag {TAG!r}")
 
 # %% [markdown]
 # ## Cell 2 — Tools
@@ -879,12 +911,13 @@ def even_places(coords_deg: np.ndarray, n_samples: int, seed: int, reach: float 
 #
 # **What it does.** Defines the positional encoding, the sine network and the two together. Then it runs a short self-test for every entry of `RUNS`.
 #
-# **The positional encoding.** It turns a place into a list of numbers that change at many scales. It has no weights.
+# **The positional encoding.** It turns a place into a list of numbers that change at many scales. Only the kind `learned` has weights.
 # - `wrap`. Sine and cosine of longitude and latitude, 4 numbers. This is the starter's encoding.
 # - `direct`. x, y, z on the globe, 3 numbers. No jump at the date line and no trouble at the poles.
 # - `harmonics`. Spherical harmonics, the wave patterns that fit on a sphere. 16 degrees give 256 numbers and draw detail down to about 1,300 km. The sine layers have to sharpen the rest.
 # - `waves`. x, y, z plus the sine and cosine of each at doubling scales. 12 scales reach waves of about 6 km.
 # - `random`. Sine and cosine of waves in random directions, with lengths spread over the same range.
+# - `learned`. Waves that start like the random ones, but their direction, length and shift are trained together with the network. They learn at a fifth of the network's learning rate.
 #
 # **The network.** Sine layers. The first one multiplies by `FIRST_FACTOR`, which lets it draw fast waves from slow inputs. The wave features of `waves` and `random` are already fast, so they are divided by the same factor first and arrive unchanged. With `SHORTCUT = True` each later layer adds its input to its output and halves the sum.
 #
@@ -894,11 +927,11 @@ def even_places(coords_deg: np.ndarray, n_samples: int, seed: int, reach: float 
 
 # %%
 # Cell 4 — The model. A positional encoding without weights, then a sine network. Ends with a short self-test
-PE_KINDS = ("wrap", "direct", "harmonics", "waves", "random")
+PE_KINDS = ("wrap", "direct", "harmonics", "waves", "random", "learned")
 
 
 class PositionalEncoding(nn.Module):
-    """Turns places [B, 2] (longitude, latitude in degrees) into a list of numbers per place. It has no weights.
+    """Turns places [B, 2] (longitude, latitude in degrees) into a list of numbers per place. Only the kind "learned" has weights.
 
     `kinds` is one name or several joined with a plus. `out_dim` is the length of the list.
     The wave features of "waves" and "random" are divided by `first_factor`, because the first layer of the
@@ -906,7 +939,7 @@ class PositionalEncoding(nn.Module):
     """
 
     def __init__(self, kinds: str, sh_degrees: int = 16, wave_scales: int = 12, random_directions: int = 256,
-                 first_factor: float = 30.0, seed: int = 0):
+                 first_factor: float = 30.0, seed: int = 0, learned_waves: int = 512):
         super().__init__()
         self.kinds = tuple(k.strip() for k in kinds.split("+"))
         if not all(k in PE_KINDS for k in self.kinds):
@@ -920,8 +953,15 @@ class PositionalEncoding(nn.Module):
         direction = F.normalize(torch.randn(int(random_directions), 3, generator=gen), dim=1)
         doublings = torch.rand(int(random_directions), generator=gen) * (int(wave_scales) - 1)
         self.register_buffer("random_freqs", direction * (math.pi * 2.0 ** doublings)[:, None])
+        if "learned" in self.kinds:
+            # Waves that are trained with the network. They start like the random ones and then move.
+            gen2 = torch.Generator().manual_seed(int(seed) + 1)
+            start_dir = F.normalize(torch.randn(int(learned_waves), 3, generator=gen2), dim=1)
+            start_len = math.pi * 2.0 ** (torch.rand(int(learned_waves), generator=gen2) * (int(wave_scales) - 1))
+            self.learned_freqs = nn.Parameter(start_dir * start_len[:, None])        # [waves, 3]
+            self.learned_shift = nn.Parameter(torch.zeros(int(learned_waves)))
         sizes = {"wrap": 4, "direct": 3, "harmonics": self.sh_degrees ** 2,
-                 "waves": 3 + 6 * int(wave_scales), "random": 2 * int(random_directions)}
+                 "waves": 3 + 6 * int(wave_scales), "random": 2 * int(random_directions), "learned": int(learned_waves)}
         self.out_dim = sum(sizes[k] for k in self.kinds)
 
     def _harmonics(self, coords: torch.Tensor) -> torch.Tensor:
@@ -983,6 +1023,9 @@ class PositionalEncoding(nn.Module):
             elif kind == "waves":
                 ang = (xyz.unsqueeze(-1) * self.wave_freqs).flatten(1)          # [B, 3 * scales]
                 parts.extend((xyz, torch.sin(ang) * self.wave_gain, torch.cos(ang) * self.wave_gain))
+            elif kind == "learned":
+                ang = xyz @ self.learned_freqs.T + self.learned_shift           # [B, waves]
+                parts.append(torch.sin(ang) * self.wave_gain)
             else:                                                               # "random"
                 ang = xyz @ self.random_freqs.T                                 # [B, directions]
                 parts.extend((torch.sin(ang) * self.wave_gain, torch.cos(ang) * self.wave_gain))
@@ -992,12 +1035,19 @@ class PositionalEncoding(nn.Module):
 class SineNet(nn.Module):
     """Sine layers, then one plain layer that gives the 11 scores."""
 
-    def __init__(self, in_dim: int, width: int = 256, depth: int = 3, first_factor: float = 30.0, shortcut: bool = False):
+    def __init__(self, in_dim: int, width: int = 256, depth: int = 3, first_factor: float = 30.0, shortcut: bool = False,
+                 siren_init: bool = False):
         super().__init__()
         self.first_factor = float(first_factor)
         self.shortcut = bool(shortcut)
         self.layers = nn.ModuleList(nn.Linear(in_dim if i == 0 else width, width) for i in range(depth))
         self.out = nn.Linear(width, NUM_CLASSES)
+        if siren_init:
+            # The start that sine networks are designed for. With it the signal keeps its size from layer to layer.
+            with torch.no_grad():
+                for i, layer in enumerate(self.layers):
+                    bound = 1.0 / layer.in_features if i == 0 else math.sqrt(6.0 / layer.in_features)
+                    layer.weight.uniform_(-bound, bound)
 
     def forward(self, feat: torch.Tensor) -> torch.Tensor:
         h = torch.sin(self.first_factor * self.layers[0](feat))
@@ -1021,9 +1071,9 @@ class ImplicitField(nn.Module):
 
 def make_field(kinds: str, width: int = WIDTH, depth: int = DEPTH) -> ImplicitField:
     """Build the model for one entry of RUNS from the settings of cell 1."""
-    pe = PositionalEncoding(kinds, sh_degrees=SH_DEGREES, wave_scales=WAVE_SCALES,
-                            random_directions=RANDOM_DIRECTIONS, first_factor=FIRST_FACTOR)
-    return ImplicitField(pe, SineNet(pe.out_dim, width, depth, FIRST_FACTOR, SHORTCUT))
+    pe = PositionalEncoding(kinds, sh_degrees=SH_DEGREES, wave_scales=WAVE_SCALES, random_directions=RANDOM_DIRECTIONS,
+                            first_factor=FIRST_FACTOR, learned_waves=LEARNED_WAVES)
+    return ImplicitField(pe, SineNet(pe.out_dim, width, depth, FIRST_FACTOR, SHORTCUT, SIREN_INIT))
 
 
 def self_test(kinds: str) -> None:
@@ -1104,6 +1154,20 @@ n_asked = len(x_all) + len(fresh)
 seconds = time.perf_counter() - t0
 print(f"The vote answered at {n_asked:,} places in {seconds:.0f} s ({n_asked / seconds:,.0f} places per second on {N_CORES} cores)")
 print(f"Fresh places farther than half a spacing from every training point {100 * far.mean():.1f} % (our tested runs had 29.5 %)")
+if SAVE_PLACES:                       # hand the places and the vote to another program, for example one that builds a better teacher
+    np.save(OUT_DIR / "places_train.npy", x_all)                          # [15,504,940, 2] longitude, latitude
+    np.save(OUT_DIR / "places_fresh.npy", fresh)                          # [1,000,000, 2]
+    np.save(OUT_DIR / "vote_train.npy", p_all.astype(np.float16))         # the vote's class shares at places_train
+    np.save(OUT_DIR / "vote_fresh_class.npy", fresh_vote_cls.astype(np.int8))
+    print("Saved the places and the vote to", OUT_DIR)
+if TEACHER_FILE:                      # learn from other class shares than the vote's. Same places, same order
+    other = np.load(TEACHER_FILE)
+    assert other.shape == p_all.shape, (other.shape, p_all.shape)
+    assert bool(np.isfinite(other).all()) and abs(float(other[:100_000].astype(np.float64).sum(axis=1).mean()) - 1.0) < 0.01
+    print(f"Teacher shares loaded from {TEACHER_FILE}. They pick the vote's class at "
+          f"{100 * float((other.argmax(1) == p_all.argmax(1)).mean()):.2f} % of the training places.")
+    p_all = other.astype(np.float32)
+    del other
 del train_gap, d_near
 tree = None                                                      # free the search tree, it is not needed any more
 
@@ -1126,7 +1190,7 @@ print(f"Training data, {len(x_t):,} places, is kept on {store}")
 #
 # **Why ask the file.** The file is what gets handed in. The export can change an answer here and there, so the numbers come from the file and not from the network in memory.
 #
-# **The loss.** Cross-entropy against the vote's class shares. The encoding has no weights, so it runs without gradient.
+# **The loss.** Cross-entropy against the teacher's class shares. An encoding without weights runs without gradient.
 #
 # **In** everything above. **Out** one zip per entry in `outputs/`, and one line per entry in `outputs/runs.jsonl`.
 #
@@ -1137,7 +1201,11 @@ print(f"Training data, {len(x_t):,} places, is kept on {store}")
 def train_field(model: ImplicitField, name: str) -> tuple[ImplicitField, float, float]:
     """Train one network against the vote. Out the network on the processor, the seconds, and the steps per second."""
     model = model.to(DEVICE).train()
-    opt = torch.optim.AdamW(model.net.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+    pe_params = list(model.pe.parameters())                 # empty, except for the kind "learned"
+    groups = [{"params": list(model.net.parameters()), "lr": LR, "weight_decay": WEIGHT_DECAY}]
+    if pe_params:
+        groups.append({"params": pe_params, "lr": 0.2 * LR, "weight_decay": 0.0})
+    opt = torch.optim.AdamW(groups)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=STEPS, eta_min=LR_END)
     gen = torch.Generator(device=store).manual_seed(109)
     t0 = time.perf_counter()
@@ -1145,8 +1213,11 @@ def train_field(model: ImplicitField, name: str) -> tuple[ImplicitField, float, 
         idx = torch.randint(0, len(x_t), (BATCH,), device=store, generator=gen)
         xb = x_t[idx].to(DEVICE, non_blocking=True)
         pb = p_t[idx].to(DEVICE, non_blocking=True)
-        with torch.no_grad():                               # the encoding has no weights
+        if pe_params:
             feat = model.pe(xb)
+        else:
+            with torch.no_grad():                           # this encoding has no weights
+                feat = model.pe(xb)
         logits = model.net(feat)
         loss = -(pb * F.log_softmax(logits, dim=-1)).sum(dim=-1).mean()
         opt.zero_grad(set_to_none=True)
@@ -1165,7 +1236,7 @@ def train_field(model: ImplicitField, name: str) -> tuple[ImplicitField, float, 
 def export_and_check(model: ImplicitField, name: str, train_seconds: float, steps_per_s: float) -> dict:
     """Write the hand-in zip, then ask the file itself. Out one row, which is also added to the log of runs."""
     t0 = time.perf_counter()
-    out_zip = OUT_DIR / f"implicit_{name.replace('+', '_')}_{WIDTH}x{DEPTH}.zip"
+    out_zip = OUT_DIR / f"implicit_{name.replace('+', '_')}_{WIDTH}x{DEPTH}{'_' + TAG if TAG else ''}.zip"
     info = export_pytorch_to_zip(model, out_zip, use_external_data=False, use_zopfli=False)
     same = predict_with_zip(out_zip, fresh, n_threads=N_CORES) == fresh_vote_cls
     back = predict_with_zip(out_zip, coords_f32, n_threads=N_CORES) == labels
@@ -1174,10 +1245,12 @@ def export_and_check(model: ImplicitField, name: str, train_seconds: float, step
     row = {
         "when": time.strftime("%Y-%m-%d %H:%M:%S"),
         "pe": name, "width": WIDTH, "depth": DEPTH, "shortcut": SHORTCUT, "first_factor": FIRST_FACTOR,
+        "siren_init": SIREN_INIT, "tag": TAG, "teacher": Path(TEACHER_FILE).name if TEACHER_FILE else "vote",
+        "learned_waves": LEARNED_WAVES,
         "sh_degrees": SH_DEGREES, "wave_scales": WAVE_SCALES, "random_directions": RANDOM_DIRECTIONS,
         "steps": STEPS, "batch": BATCH, "lr": LR,
         "pe_numbers": model.pe.out_dim,
-        "weights": sum(p.numel() for p in model.net.parameters()),
+        "weights": sum(p.numel() for p in model.parameters()),
         "size_mb": audit["size_mb"],
         "agree_pct": round(100 * float(same.mean()), 3),
         "agree_far_pct": round(100 * float(same[far].mean()), 3),
@@ -1233,14 +1306,16 @@ rows = []
 if RUNS_LOG.exists():
     rows = [json.loads(line) for line in RUNS_LOG.read_text(encoding="utf-8").splitlines() if line.strip()]
 rows.sort(key=lambda r: -r["agree_pct"])
-head = (f"{'PE':<18}{'net':>8}{'numbers':>9}{'weights':>10}{'MB':>7}{'agrees %':>10}{'far out %':>11}"
-        f"{'labels back %':>15}{'grader s':>10}{'train min':>11}")
+head = (f"{'PE':<18}{'net':>8}{'steps':>8}{'numbers':>9}{'weights':>11}{'MB':>7}{'agrees %':>10}{'far out %':>11}"
+        f"{'labels back %':>15}{'grader s':>10}{'train min':>11}  tag")
 print(head)
 print("-" * len(head))
 for r in rows:
     net = f"{r['width']}x{r['depth']}"
-    print(f"{r['pe']:<18}{net:>8}{r['pe_numbers']:>9,}{r['weights']:>10,}{r['size_mb']:>7.2f}{r['agree_pct']:>10.2f}"
-          f"{r['agree_far_pct']:>11.2f}{r['labels_back_pct']:>15.2f}{r['proj_6m5_cpu_s']:>10.1f}{r['train_min']:>11.1f}")
+    print(f"{r['pe']:<18}{net:>8}{r['steps']:>8,}{r['pe_numbers']:>9,}{r['weights']:>11,}{r['size_mb']:>7.2f}{r['agree_pct']:>10.2f}"
+          f"{r['agree_far_pct']:>11.2f}{r['labels_back_pct']:>15.2f}{r['proj_6m5_cpu_s']:>10.1f}{r['train_min']:>11.1f}"
+          f"  {r.get('tag', '')}{' proper start' if r.get('siren_init') else ''}"
+          f"{'' if r.get('teacher', 'vote') == 'vote' else ' teacher ' + r['teacher']}")
 print(f"{len(rows)} runs in {RUNS_LOG}")
 
 # %% [markdown]

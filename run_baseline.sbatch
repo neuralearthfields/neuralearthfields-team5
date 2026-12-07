@@ -27,6 +27,10 @@ cd "$SLURM_SUBMIT_DIR"
 
 # Several encodings in one job, the neighbour vote is asked only once. Remove the # to use it.
 # export BASELINE_RUNS="harmonics waves random wrap direct harmonics+waves"
+#
+# Every other switch can be set the same way, here or in front of the sbatch command, for example
+#   BASELINE_SIREN_INIT=1 BASELINE_WIDTH=512 BASELINE_DEPTH=5 BASELINE_STEPS=45000 BASELINE_TAG=big sbatch run_baseline.sbatch
+# Give every job its own BASELINE_TAG, so two jobs never write the same file name.
 
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 python -u implicit_baseline.py
