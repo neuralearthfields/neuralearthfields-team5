@@ -382,13 +382,21 @@ def combine(vote_shares: np.ndarray, emb_shares: np.ndarray, rule: tuple, valid:
     return out
 
 
-def train_net(x_gpu: torch.Tensor, y_gpu: torch.Tensor, pool: torch.Tensor, steps: int, name: str) -> EmbeddingNet:
-    """Train on the rows listed in `pool`. The data already sits on the graphics card, so no step waits for a copy."""
+def train_net(x_gpu: torch.Tensor, y_gpu: torch.Tensor, pool: torch.Tensor, steps: int, name: str,
+              check: torch.Tensor | None = None) -> tuple[EmbeddingNet, int]:
+    """Train on the rows listed in `pool`. The data already sits on the graphics card, so no step waits for a copy.
+
+    With `check`, rows of land that is not trained on, the network is tested there every 500 steps. The state
+    that was best there is the one returned, together with its step. A network of this kind learns its
+    training blocks by heart when it trains too long, and is then worse on new land. Our run with a wider
+    network and 20,000 steps fell from 81.3 % to 74.5 % that way.
+    """
     torch.manual_seed(0)
     net = EmbeddingNet(x_gpu.shape[1], HIDDEN).to(DEVICE)
     opt = torch.optim.AdamW(net.parameters(), lr=LR, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=steps, eta_min=LR / 20)
     gen = torch.Generator(device=DEVICE).manual_seed(1)
+    best_acc, best_step, best_state, acc = -1.0, steps, None, 0.0
     t0 = time.perf_counter()
     for step in range(1, steps + 1):
         idx = pool[torch.randint(0, len(pool), (BATCH,), device=DEVICE, generator=gen)]
@@ -397,9 +405,18 @@ def train_net(x_gpu: torch.Tensor, y_gpu: torch.Tensor, pool: torch.Tensor, step
         loss.backward()
         opt.step()
         sched.step()
-        if step % 1000 == 0 or step == steps:
-            print(f"[{name}] step {step:6,}/{steps:,} | loss {float(loss.detach()):.4f} | {step / (time.perf_counter() - t0):.0f} steps per second", flush=True)
-    return net.eval()
+        if check is not None and (step % 500 == 0 or step == steps):
+            with torch.no_grad():
+                acc = float((net(x_gpu[check].float() / 127.0).argmax(1) == y_gpu[check]).float().mean())
+            if acc > best_acc:
+                best_acc, best_step = acc, step
+                best_state = {k: v.detach().clone() for k, v in net.state_dict().items()}
+        if step % 500 == 0 or step == steps:
+            note = f" | on set-aside land {100 * acc:.2f} %, best {100 * best_acc:.2f} % at step {best_step:,}" if check is not None else ""
+            print(f"[{name}] step {step:6,}/{steps:,} | loss {float(loss.detach()):.4f} | {step / (time.perf_counter() - t0):.0f} steps per second{note}", flush=True)
+    if best_state is not None:
+        net.load_state_dict(best_state)
+    return net.eval(), best_step
 
 
 @torch.no_grad()
@@ -449,7 +466,13 @@ def main() -> None:
     score_rows = np.flatnonzero(~fit)
     print(f"fitting on {len(fit_rows):,} points, picking the setting on {len(pick_rows):,}, scoring on {len(score_rows):,}")
 
-    net = train_net(x_gpu, y_gpu, torch.from_numpy(fit_rows).to(DEVICE), STEPS_GATE, "gate network")
+    check_rows = pick_rows[valid_train[pick_rows]]
+    if len(check_rows) > 200_000:
+        check_rows = np.sort(np.random.default_rng(1).choice(check_rows, 200_000, replace=False))
+    net, best_step = train_net(x_gpu, y_gpu, torch.from_numpy(fit_rows).to(DEVICE), STEPS_GATE, "gate network",
+                               check=torch.from_numpy(check_rows).to(DEVICE))
+    print(f"the gate network was best on set-aside land at step {best_step:,} of {STEPS_GATE:,}, that state is used")
+    report["best_step"] = int(best_step)
     vote_train = np.asarray(vote[:n_train]).astype(np.float32)
 
     # The one choice, how the two are joined. It is made on land that is neither fitted nor scored.
@@ -511,7 +534,12 @@ def main() -> None:
     # The final network sees all labels. Its shares, joined with the vote, are the teacher for all places.
     del net
     gc.collect()
-    final = train_net(x_gpu, y_gpu, torch.from_numpy(np.flatnonzero(valid_train)).to(DEVICE), STEPS_FINAL, "final network")
+    # The final network gets as many passes over its data as the gate network had at its best step, and no more.
+    final_pool = np.flatnonzero(valid_train)
+    steps_final = max(1_000, min(STEPS_FINAL, int(round(best_step * len(final_pool) / max(len(fit_rows), 1)))))
+    print(f"final network: {steps_final:,} steps on {len(final_pool):,} points, the same number of passes as the gate network at its best step")
+    report["steps_final"] = int(steps_final)
+    final, _ = train_net(x_gpu, y_gpu, torch.from_numpy(final_pool).to(DEVICE), steps_final, "final network")
     n_all = len(places)
     teacher = np.lib.format.open_memmap(OUT / f"teacher_train{SET}{NAME}.npy", mode="w+", dtype=np.float16, shape=(n_all, NUM_CLASSES))
     same = 0
