@@ -3,8 +3,8 @@
 What it does
 1. Trains a small network that sees ONLY the satellite embedding of a place, never its coordinates, and
    answers with a share for each of the 11 classes.
-2. Joins that answer with the neighbour vote by multiplying the two (each is one witness, and the vote's
-   witness is already sharper where a labelled point is close).
+2. Joins that answer with the neighbour vote. It tries the embedding alone, weighted averages and a
+   softened product, and keeps the way that is right most often on land set aside for this one choice.
 3. Gate A. On blocks of land it never trained on, the joined answer must beat the vote alone by 2 points.
 4. Gate B, the change of scale. The same must hold when the vote only gets a thinned grid. Our earlier
    learned methods won at their own spacing and lost at another. This one has no part that learned a spacing.
@@ -43,6 +43,9 @@ LR = _env("LR", 2e-3, float)
 GATE_POINTS = _env("GATE_POINTS", 2.0, float)      # both gates ask for this many points over the vote, fixed before the run
 FORCE = _env("FORCE", "0") in ("1", "true", "yes") # write the teacher even if a gate fails. Only for a look, never for an entry
 OUT = Path(_env("OUT", "outputs"))
+SET = _env("SET", "")                              # a word in the names of the places files, for a second, larger set
+EXTRA = tuple(v for v in _env("EXTRA", "").split(",") if v)     # more feature files beside the embeddings, for example modis
+NAME = _env("NAME", "")                            # a word added to the names of the report and of the teacher file
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 N_CORES = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
 
@@ -346,20 +349,37 @@ class EmbeddingNet(nn.Module):
         return self.body(x)
 
 
-LOG_PRIOR = np.log(CLASS_PRIOR.astype(np.float64))
+RULES = ([("embedding", 1.0)] + [("mix", w) for w in (0.5, 0.6, 0.7, 0.8, 0.9)]
+         + [("product", s) for s in (0.15, 0.3, 0.5)])
 
 
-def join(vote_shares: np.ndarray, emb_shares: np.ndarray, power: float) -> np.ndarray:
-    """Multiply the vote's shares with the embedding network's shares. Out shares that sum to 1.
+def combine(vote_shares: np.ndarray, emb_shares: np.ndarray, rule: tuple, valid: np.ndarray) -> np.ndarray:
+    """Join the vote's shares and the embedding network's shares into one answer. Out shares that sum to 1.
 
-    The embedding network has learned how common each class is, and so has the vote. Dividing the network's
-    shares by that common rate keeps it from being counted twice. `power` says how much the network counts.
-    A place without an embedding gets the common rate from the network, so there the vote alone decides.
+    Three ways. The run picks the best one on land that is neither fitted nor scored.
+    "embedding"  the embedding network alone.
+    "mix"        a weighted average. The number is the weight of the embedding network.
+    "product"    the two multiplied, with the vote weakened (the number is its strength) and never allowed to
+                 rule a class out completely. A plain product let the vote veto every class that none of the
+                 neighbours has, and that cost 1.5 points in our first run.
+    A place without an embedding always gets the vote alone.
     """
-    logit = np.log(vote_shares.astype(np.float64) + 1e-6) + power * (np.log(emb_shares.astype(np.float64) + 1e-6) - LOG_PRIOR)
-    logit -= logit.max(axis=1, keepdims=True)
-    p = np.exp(logit)
-    return (p / p.sum(axis=1, keepdims=True)).astype(np.float32)
+    kind, k = rule
+    v = vote_shares.astype(np.float32)
+    e = emb_shares.astype(np.float32)
+    if kind == "embedding":
+        out = e.copy()
+    elif kind == "mix":
+        out = k * e + (1.0 - k) * v
+    elif kind == "product":
+        logit = k * np.log(v + 0.02) + np.log(e + 1e-6)
+        logit -= logit.max(axis=1, keepdims=True)
+        out = np.exp(logit)
+        out /= out.sum(axis=1, keepdims=True)
+    else:
+        raise ValueError(rule)
+    out[~valid] = v[~valid]
+    return out
 
 
 def train_net(x_gpu: torch.Tensor, y_gpu: torch.Tensor, pool: torch.Tensor, steps: int, name: str) -> EmbeddingNet:
@@ -398,17 +418,21 @@ def shares_of(net: EmbeddingNet, feats: list, valid: np.ndarray, rows: np.ndarra
 
 def main() -> None:
     assert DEVICE.type == "cuda", "this program needs a graphics card"
-    assert abs(float(join(np.full((2, NUM_CLASSES), 1 / NUM_CLASSES, np.float32), np.tile(CLASS_PRIOR, (2, 1)), 1.0).sum()) - 2.0) < 1e-4
-    report = {"levels": list(LEVELS), "gate_points": GATE_POINTS, "when": time.strftime("%Y-%m-%d %H:%M:%S")}
+    for rule in RULES:                              # every way of joining must give shares that sum to 1
+        probe = combine(np.full((2, NUM_CLASSES), 1 / NUM_CLASSES, np.float32), np.tile(CLASS_PRIOR, (2, 1)), rule, np.array([True, False]))
+        assert abs(float(probe.sum()) - 2.0) < 1e-3, (rule, probe.sum())
+    report = {"levels": list(LEVELS), "extra": list(EXTRA), "gate_points": GATE_POINTS, "when": time.strftime("%Y-%m-%d %H:%M:%S")}
 
     coords_f32, labels = load_5km_data()
     n_train = len(labels)
-    places = np.load(OUT / "places_train.npy", mmap_mode="r")
+    places = np.load(OUT / f"places_train{SET}.npy", mmap_mode="r")
     assert bool((np.asarray(places[:n_train]) == coords_f32).all()), "the first rows of places_train.npy must be the training points"
-    vote = np.load(OUT / "vote_train.npy", mmap_mode="r")                 # the vote's shares, own label left out at training points
-    feats = [np.load(OUT / f"aef_train_L{lv}.npy", mmap_mode="r") for lv in LEVELS]
-    valid_all = np.load(OUT / "aef_train_valid.npy", mmap_mode="r")[:, 0]     # the finest layer decides
-    assert len(vote) == len(places) == len(valid_all) == len(feats[0]), (len(vote), len(places), len(valid_all))
+    vote = np.load(OUT / f"vote_train{SET}.npy", mmap_mode="r")                 # the vote's shares, own label left out at training points
+    feats = [np.load(OUT / f"aef_train{SET}_L{lv}.npy", mmap_mode="r") for lv in LEVELS]
+    feats += [np.load(OUT / f"{stem}_train{SET}.npy", mmap_mode="r") for stem in EXTRA]       # for example modis_train.npy
+    print(f"features per place: {sum(f.shape[1] for f in feats)} numbers from the layers {LEVELS} and the extra files {EXTRA}")
+    valid_all = np.load(OUT / f"aef_train{SET}_valid.npy", mmap_mode="r")[:, 0]     # the finest layer decides
+    assert len(vote) == len(places) == len(valid_all) and all(len(f) == len(places) for f in feats), (len(vote), len(places), len(valid_all))
     valid_train = np.asarray(valid_all[:n_train]).astype(bool)
     print(f"{n_train:,} training points, {len(places):,} places in all, embedding found at {100 * valid_train.mean():.2f} % of the training points")
     report["embedding_found_pct"] = round(100 * float(valid_train.mean()), 3)
@@ -428,22 +452,23 @@ def main() -> None:
     net = train_net(x_gpu, y_gpu, torch.from_numpy(fit_rows).to(DEVICE), STEPS_GATE, "gate network")
     vote_train = np.asarray(vote[:n_train]).astype(np.float32)
 
-    # The one setting, how much the embedding network counts. Picked on land that is neither fitted nor scored.
+    # The one choice, how the two are joined. It is made on land that is neither fitted nor scored.
     emb_pick = shares_of(net, feats, valid_all, pick_rows)
-    best_power, best_acc = 1.0, -1.0
-    for power in (0.5, 0.75, 1.0, 1.5, 2.0):
-        acc = float((join(vote_train[pick_rows], emb_pick, power).argmax(1) == labels[pick_rows]).mean())
-        print(f"   weight of the embedding {power}: {100 * acc:.2f} % right on the picking blocks")
+    best_rule, best_acc = RULES[0], -1.0
+    for rule in RULES:
+        acc = float((combine(vote_train[pick_rows], emb_pick, rule, valid_train[pick_rows]).argmax(1) == labels[pick_rows]).mean())
+        print(f"   {rule[0]:<9} {rule[1]:<4}: {100 * acc:.2f} % right on the picking blocks")
         if acc > best_acc:
-            best_power, best_acc = power, acc
-    report["power"] = best_power
+            best_rule, best_acc = rule, acc
+    print(f"picked: {best_rule[0]} {best_rule[1]}")
+    report["rule"] = list(best_rule)
 
     # Gate A, at the full grid. The vote here is the leave-one-out vote, so every neighbour is 5 km away or more.
     emb_score = shares_of(net, feats, valid_all, score_rows)
     y_score = labels[score_rows]
     ok_vote = vote_train[score_rows].argmax(1) == y_score
     ok_emb = emb_score.argmax(1) == y_score
-    ok_join = join(vote_train[score_rows], emb_score, best_power).argmax(1) == y_score
+    ok_join = combine(vote_train[score_rows], emb_score, best_rule, valid_train[score_rows]).argmax(1) == y_score
     gate_a = block_accuracy_gain(ok_join, ok_vote, blocks[score_rows])
     print(f"GATE A, full grid | vote alone {100 * ok_vote.mean():.2f} % | embedding alone {100 * ok_emb.mean():.2f} % | "
           f"joined {100 * ok_join.mean():.2f} % | gain {gate_a['gain_pts']:+.2f} points, plus or minus {gate_a['two_se']:.2f}, {gate_a['verdict']}")
@@ -467,7 +492,7 @@ def main() -> None:
         tree = cKDTree(to_xyz_f64(coords_f32[kept, 0], coords_f32[kept, 1]))
         coarse = query_vote_teacher(tree, labels[kept], coords_f32[rows], loo=False, power=1.0, smooth_km=0.1 * spacing)
         ok_v = coarse.argmax(1) == labels[rows]
-        ok_j = join(coarse, emb_score[slot[rows]], best_power).argmax(1) == labels[rows]
+        ok_j = combine(coarse, emb_score[slot[rows]], best_rule, valid_train[rows]).argmax(1) == labels[rows]
         g = block_accuracy_gain(ok_j, ok_v, blocks[rows])
         print(f"GATE B, grid thinned to {spacing:.0f} km | vote alone {100 * ok_v.mean():.2f} % | joined {100 * ok_j.mean():.2f} % | "
               f"gain {g['gain_pts']:+.2f} points, plus or minus {g['two_se']:.2f}, {g['verdict']}")
@@ -478,7 +503,7 @@ def main() -> None:
     passed_b = all(g["significant"] and g["gain_pts"] >= GATE_POINTS for g in report["gate_b"].values())
     report["gate_a_passed"], report["gate_b_passed"] = bool(passed_a), bool(passed_b)
     print(f"GATE A PASSED {passed_a} | GATE B PASSED {passed_b} | each asks for {GATE_POINTS} points over the vote, clearly")
-    (OUT / "teacher_report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    (OUT / f"teacher_report{SET}{NAME}.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     if not (passed_a and passed_b) and not FORCE:
         print("A gate failed, so no teacher file is written. The numbers are in outputs/teacher_report.json.")
         return
@@ -488,20 +513,20 @@ def main() -> None:
     gc.collect()
     final = train_net(x_gpu, y_gpu, torch.from_numpy(np.flatnonzero(valid_train)).to(DEVICE), STEPS_FINAL, "final network")
     n_all = len(places)
-    teacher = np.lib.format.open_memmap(OUT / "teacher_train.npy", mode="w+", dtype=np.float16, shape=(n_all, NUM_CLASSES))
+    teacher = np.lib.format.open_memmap(OUT / f"teacher_train{SET}{NAME}.npy", mode="w+", dtype=np.float16, shape=(n_all, NUM_CLASSES))
     same = 0
     t0 = time.perf_counter()
     for s in range(0, n_all, 1_000_000):
         rows = np.arange(s, min(n_all, s + 1_000_000))
         v = np.asarray(vote[rows]).astype(np.float32)
-        joined = join(v, shares_of(final, feats, valid_all, rows), best_power)
+        joined = combine(v, shares_of(final, feats, valid_all, rows), best_rule, np.asarray(valid_all[rows]).astype(bool))
         teacher[rows] = joined.astype(np.float16)
         same += int((joined.argmax(1) == v.argmax(1)).sum())
     teacher.flush()
     report["teacher_same_top_class_as_vote_pct"] = round(100 * same / n_all, 3)
-    report["teacher_file"] = "teacher_train.npy"
-    (OUT / "teacher_report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
-    print(f"teacher written for {n_all:,} places in {time.perf_counter() - t0:.0f} s to {OUT / 'teacher_train.npy'}")
+    report["teacher_file"] = f"teacher_train{SET}{NAME}.npy"
+    (OUT / f"teacher_report{SET}{NAME}.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    print(f"teacher written for {n_all:,} places in {time.perf_counter() - t0:.0f} s to {OUT / f'teacher_train{SET}{NAME}.npy'}")
     print(f"its top class is the vote's top class at {100 * same / n_all:.2f} % of the places")
 
 
