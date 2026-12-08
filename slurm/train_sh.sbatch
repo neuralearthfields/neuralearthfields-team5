@@ -12,7 +12,7 @@
 
 # One array task per spherical-harmonics degree L.
 # Submit from the repo root:  sbatch slurm/train_sh.sbatch
-# Extra args go to train_sh.py: sbatch slurm/train_sh.sbatch --network mlp --steps 30000
+# Extra args go to train.py: sbatch slurm/train_sh.sbatch --network mlp --steps 30000
 # Data must already be in data/ and the venv set up (uv sync) on the login node.
 set -euo pipefail
 
@@ -23,4 +23,4 @@ cd "$SLURM_SUBMIT_DIR"
 echo "job $SLURM_JOB_ID task $SLURM_ARRAY_TASK_ID on $(hostname): L=$L"
 nvidia-smi -L || true
 
-uv run --frozen --no-sync python train_sh.py --degree "$L" "$@"
+uv run --frozen --no-sync python train.py --degree "$L" "$@"

@@ -9,3 +9,5 @@ data/
 outputs/
 checkpoints/
 logs/
+*.pdf
+*.txt
