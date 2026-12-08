@@ -59,6 +59,7 @@ sbatch --dependency=afterany:<jobid> slurm/evaluate.sbatch --runs '<pattern>' --
 | 15 | Seed ensemble: Gabor s0=1 3×512, seeds 0-4, probability average | – | `sweeps/ensemble_seeds.txt`, `ensemble.py` | done: val 72.73 % (+0.2 pp over single), holdout 68.4 % (+3 pp); diverse 14 still better (72.86 %) |
 | 16 | One-vs-rest ensemble: 11 binary SIREN 3×512 (Gabor 1.0, BCE class c vs. rest), stacked logits, argmax | user idea | `--method ovr --ovr-class C`, `sweeps/ovr.txt`, `ensemble.py` | done: val 72.45 % (= single), holdout 63.0 % (-2.3 pp); 11× parameters for nothing |
 | 17 | PSD/variogram pretest (offline): Gaussian kernel smoother with global h vs. local h from the local indicator variogram (correlation length = inverse PSD bandwidth), from local LOO, from density; vs. 15-NN and the INR | user idea | offline (`/lustre/mlnvme/data/jhecht_hpc-nef/scripts/psd_pretest.py`) | done: local h +0.1 pp over the best global h (6.3 km); spectral prior is no lever |
+| 18 | Scale-diverse ensemble: Gabor s0=1 3×512 with SH degree L 20/30/39/50/60 and w0 0.5/2 (L 39); each member aims at another spatial scale | user idea | `sweeps/scales.txt`, `ensemble.py` | done: 5 scales 72.84 % vs. 5 seeds 72.73 % (+0.11 pp) despite weaker members; 7 scales = diverse 14 (72.86 %); everything saturates at ~72.9 % |
 | – | H-SIREN first layer, sin(w0 sinh(2x)) | Dollinger 2025 | `--h-siren` (implemented) | later, separate effect |
 | – | SIGReg regulariser on the embedding | LeJEPA (Balestriero & LeCun 2025), implemented after the paper's reference listing | in `pretrain.py --objective sigreg` (no. 10); as `--method` later | in use for pretraining |
 | – | Steering / conditioning | Ruthardt 2026 | – | parked |
@@ -360,3 +361,39 @@ Takeaways:
   predict which bandwidth is right.
 - Every smoother stays below the ensemble (72.78 % on B). A local spectral prior in the INR would
   gain at most what the variogram table gains (~+0.1 pp).
+
+### Scale-diverse ensemble (no. 18)
+
+Same model as the seed ensemble (Gabor s0 = 1, 3×512, seed 0), each member at another spatial scale.
+
+| Member | Val | Holdout | Test |
+|---|--:|--:|--:|
+| L = 20 | 71.92 % | 68.07 % | 72.32 % |
+| L = 30 | 72.37 % | 67.99 % | 73.22 % |
+| L = 39 (= no. 6) | 72.51 % | 65.34 % | 73.94 % |
+| L = 50 | 72.33 % | 59.75 % | 71.90 % |
+| L = 60 | 71.69 % | 55.58 % | 72.32 % |
+| L = 39, w0 = 0.5 | 72.48 % | 66.05 % | 72.88 % |
+| L = 39, w0 = 2 | 72.41 % | 63.92 % | 72.69 % |
+
+| Ensemble | Members | Val | Holdout | Test |
+|---|--:|--:|--:|--:|
+| 5 seeds, L = 39 (no. 15) | 5 | 72.73 % | 68.37 % | 73.63 % |
+| Scales L 20/30/39/50/60 | 5 | 72.84 % | 68.53 % | 73.79 % |
+| Scales L 30/39/50 + w0 0.5/2 (only the strong members) | 5 | 72.80 % | 68.33 % | 73.71 % |
+| All 7 scales | 7 | 72.86 % | 68.73 % | 73.67 % |
+| Diverse 14 + 6 scale members | 20 | 72.88 % | 69.27 % | 73.82 % |
+| Everything (diverse 14 + 4 seeds + 6 scales) | 24 | **72.89 %** | 69.29 % | 73.97 % |
+
+Takeaways: scale diversity is worth more than seed diversity. Five scale members beat five seeds by
++0.11 pp, although they are weaker on their own (mean 72.16 vs. 72.53 %). The weak extremes L 20/60
+help more than strong mid-scale members (72.84 vs. 72.80 %). Seven scale members match the 14 diverse
+architectures. Exported: `outputs/ens_scales7/submission.zip` (one ONNX file, 42.7 MB, ONNX output
+matches PyTorch, same argmax). Rebuild spec in English: `ENSEMBLE.md`. Fine members (L >= 50) fall apart in the gaps (holdout 56-60 %); coarse ones are best
+there (L 20: 68.1 %). Everything saturates at ~72.9 % val, +0.4 pp over the best single model and
++0.7 pp over the baseline.
+
+Training longer does not help (no. 9). The val curve of the 40k run (same schedule, twice as long)
+peaks at 72.19 % (32k), below the 20k run (72.51 %). For the final global training, the training set
+grows from 4.10M to 5.50M points (×1.34). Keeping the number of epochs equal means ~27k steps instead
+of 20k.
