@@ -184,9 +184,13 @@ SIREN_INIT = _from_job("SIREN_INIT", SIREN_INIT, bool)
 STEPS = _from_job("STEPS", STEPS, int)
 BATCH = _from_job("BATCH", BATCH, int)
 LR = _from_job("LR", LR, float)
+N_NEAR = _from_job("N_NEAR", N_NEAR, int)
+N_EVEN = _from_job("N_EVEN", N_EVEN, int)
 TAG = _from_job("TAG", TAG, str)
 SAVE_PLACES = _from_job("SAVE_PLACES", False, bool)       # True writes the places and the vote to outputs/, for another program
 TEACHER_FILE = _from_job("TEACHER_FILE", "", str)         # class shares from another teacher, for the same places in the same order
+SET = _from_job("SET", "", str)                           # a word added to the names of the saved places files, for example _big
+PLACES_ONLY = _from_job("PLACES_ONLY", False, bool)       # True stops after the places are saved, without any training
 print(f"Device {DEVICE} | processor cores {N_CORES} | onnxruntime {onnxruntime.__version__} | runs {RUNS} | "
       f"net {WIDTH}x{DEPTH} | steps {STEPS:,} | proper sine start {SIREN_INIT} | tag {TAG!r}")
 
@@ -1155,11 +1159,15 @@ seconds = time.perf_counter() - t0
 print(f"The vote answered at {n_asked:,} places in {seconds:.0f} s ({n_asked / seconds:,.0f} places per second on {N_CORES} cores)")
 print(f"Fresh places farther than half a spacing from every training point {100 * far.mean():.1f} % (our tested runs had 29.5 %)")
 if SAVE_PLACES:                       # hand the places and the vote to another program, for example one that builds a better teacher
-    np.save(OUT_DIR / "places_train.npy", x_all)                          # [15,504,940, 2] longitude, latitude
-    np.save(OUT_DIR / "places_fresh.npy", fresh)                          # [1,000,000, 2]
-    np.save(OUT_DIR / "vote_train.npy", p_all.astype(np.float16))         # the vote's class shares at places_train
-    np.save(OUT_DIR / "vote_fresh_class.npy", fresh_vote_cls.astype(np.int8))
-    print("Saved the places and the vote to", OUT_DIR)
+    np.save(OUT_DIR / f"places_train{SET}.npy", x_all)                    # [N, 2] longitude, latitude. The training points come first
+    np.save(OUT_DIR / f"vote_train{SET}.npy", p_all.astype(np.float16))   # the vote's class shares at those places
+    if not SET:
+        np.save(OUT_DIR / "places_fresh.npy", fresh)                      # [1,000,000, 2]
+        np.save(OUT_DIR / "vote_fresh_class.npy", fresh_vote_cls.astype(np.int8))
+    print(f"Saved {len(x_all):,} places and the vote to {OUT_DIR} with the name ending {SET!r}")
+    if PLACES_ONLY:
+        print("Stopping here as asked, without a training.")
+        sys.exit(0)
 if TEACHER_FILE:                      # learn from other class shares than the vote's. Same places, same order
     other = np.load(TEACHER_FILE)
     assert other.shape == p_all.shape, (other.shape, p_all.shape)
@@ -1171,8 +1179,9 @@ if TEACHER_FILE:                      # learn from other class shares than the v
 del train_gap, d_near
 tree = None                                                      # free the search tree, it is not needed any more
 
-# Keep the training data on the graphics card when it fits (about 0.8 GB), so no step waits for a copy.
-on_card = DEVICE.type == "cuda" and (x_all.nbytes + p_all.nbytes) < 2_500_000_000
+# Keep the training data on the graphics card when it takes under 40 percent of the card, so no step waits for a copy.
+card_bytes = torch.cuda.get_device_properties(0).total_memory if DEVICE.type == "cuda" else 0
+on_card = DEVICE.type == "cuda" and (x_all.nbytes + p_all.nbytes) < 0.4 * card_bytes
 store = DEVICE if on_card else torch.device("cpu")
 x_t = torch.from_numpy(x_all).to(store)
 p_t = torch.from_numpy(p_all).to(store)
