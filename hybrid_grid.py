@@ -60,10 +60,12 @@
 # - `GATE_AGREE_PCT`, `GATE_LABELS_BACK_PCT`. The two gates. They are set before the run and not changed after it.
 # - `TEACHER_POWER`, `TEACHER_SMOOTH_SPACINGS`, `N_NEAR`, `N_EVEN`, `N_FRESH`. The neighbour vote and the places it is asked at, as in our tested runs.
 # - `STEPS`, `BATCH`, `LR`, `LR_END`, `WEIGHT_DECAY`. The training, as in our tested runs.
+# - `PLACES_FILE`, `TEACHER_FILE`. Training places and class shares read from files, for learning from another teacher than the vote. The `vote` run then learns from that teacher, and its gate does not apply.
+# - `TAG`. A short word that is added to the file name and the table. Give every job its own.
 #
 # **In** nothing. **Out** the settings, the folder `outputs/`, and on Colab a connected Drive.
 #
-# **On a Slurm cluster.** The same cells are in `hybrid_grid.py`, and `run_hybrid.sbatch` puts it in the queue. A batch job can set the list of runs with the variable `HYBRID_RUNS`. If a package is missing, this cell stops and prints the command to install it.
+# **On a Slurm cluster.** The same cells are in `hybrid_grid.py`, and `run_hybrid.sbatch` puts it in the queue. A batch job can set the list of runs with the variable `HYBRID_RUNS`, and every other switch the same way, for example `HYBRID_NSIDES=96,768`. If a package is missing, this cell stops and prints the command to install it.
 
 # %%
 # Cell 1 — Setup and settings (needs a graphics card, a T4 is enough)
@@ -143,6 +145,8 @@ TEACHER_SMOOTH_SPACINGS = 0.1   # smooth, in grid spacings. 0.1 is about 0.5 km
 N_NEAR = 7_000_000              # in-between places near points, borders and rare classes
 N_EVEN = 3_000_000              # in-between places spread evenly, out to 0.75 grid spacings
 N_FRESH = 1_000_000             # places for the final check, never trained on
+PLACES_FILE = ""                # training places from a file, [N, 2]. Its first 5,504,940 rows must be the training points
+TEACHER_FILE = ""               # class shares from another teacher for the training places, [N, 11], same order
 
 # ---- The training ----
 STEPS = 15_000
@@ -150,7 +154,33 @@ BATCH = 32_768
 LR = 4.5e-3                     # the learning rate of the small network at the start. The grids get 2.5 times as much
 LR_END = 1.5e-4                 # the learning rate at the end, reached along a cosine curve
 WEIGHT_DECAY = 1e-4             # for the small network. The grids get none
-print(f"Device {DEVICE} | processor cores {N_CORES} | onnxruntime {onnxruntime.__version__} | runs {RUNS}")
+TAG = ""                        # a short word added to the file name and the table, to tell jobs apart
+
+
+def _from_job(name: str, default, kind):
+    """A batch job can change a setting without a change to this file, for example HYBRID_NSIDES=96,768."""
+    raw = os.environ.get("HYBRID_" + name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() in ("1", "true", "yes") if kind is bool else kind(raw)
+
+
+HEALPIX_NSIDES = _from_job("NSIDES", HEALPIX_NSIDES, lambda raw: tuple(int(v) for v in raw.replace(" ", "").split(",")))
+N_FRAMES = _from_job("N_FRAMES", N_FRAMES, int)
+CHANNELS = _from_job("CHANNELS", CHANNELS, int)
+HIDDEN_DIM = _from_job("HIDDEN_DIM", HIDDEN_DIM, int)
+SIZE_WEIGHT = _from_job("SIZE_WEIGHT", SIZE_WEIGHT, float)
+N_NEAR = _from_job("N_NEAR", N_NEAR, int)
+N_EVEN = _from_job("N_EVEN", N_EVEN, int)
+STEPS = _from_job("STEPS", STEPS, int)
+BATCH = _from_job("BATCH", BATCH, int)
+LR = _from_job("LR", LR, float)
+TAG = _from_job("TAG", TAG, str)
+PLACES_FILE = _from_job("PLACES_FILE", PLACES_FILE, str)
+TEACHER_FILE = _from_job("TEACHER_FILE", TEACHER_FILE, str)
+print(f"Device {DEVICE} | processor cores {N_CORES} | onnxruntime {onnxruntime.__version__} | runs {RUNS} | "
+      f"grids {HEALPIX_NSIDES} x {N_FRAMES} copies, {CHANNELS} numbers per cell | steps {STEPS:,} | tag {TAG!r} | "
+      f"teacher {TEACHER_FILE or 'the neighbour vote'}")
 
 # %% [markdown]
 # ## Cell 2 — Tools
@@ -512,7 +542,7 @@ def export_pytorch_to_zip(
 
     In   the module, the path of the zip, and two switches.
          use_external_data False puts everything into model.onnx. Right for small models.
-         use_external_data True moves every stored array of 1 MB or more into `weights.data` next to
+         use_external_data True moves every stored array of 1 MB or more into `model.onnx.data` next to
          model.onnx. Needed for models that carry the whole training grid.
     Out  the same kind of dict as save_onnx_zip.
 
@@ -552,7 +582,7 @@ def export_pytorch_to_zip(
             str(model_p),
             save_as_external_data=True,
             all_tensors_to_one_file=True,
-            location="weights.data",
+            location="model.onnx.data",
             size_threshold=1_048_576,
             convert_attribute=False,
         )
@@ -565,9 +595,9 @@ def export_pytorch_to_zip(
 
         with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
             zf.write(model_p, arcname="model.onnx")
-            wp = ext_dir / "weights.data"
+            wp = ext_dir / "model.onnx.data"
             if wp.exists():
-                zf.write(wp, arcname="weights.data")
+                zf.write(wp, arcname="model.onnx.data")
 
     raw_zip = out_zip.read_bytes()
     return {
@@ -1173,17 +1203,20 @@ print(f"Grid numbers on land per training label {grid_numbers_per_label():.2f} (
 #
 # **What it does.** Loads the 5.5 million training points, draws 10 million in-between places and asks the vote at all 15.5 million. It also draws 1 million fresh places for the final check, which are never trained on. Then it moves the training data and the real labels onto the graphics card.
 #
-# **Why the vote is asked even for the `labels` run.** The final check compares every file with the vote at the fresh places, so both runs land in the same table.
+# **Why the vote is asked in every run.** The final check compares every file with the vote at the fresh places, so all runs land in the same table.
+#
+# **Places and teacher from files.** With `PLACES_FILE` and `TEACHER_FILE` the training places and their class shares are read from disk. That is how a teacher built from satellite data comes in. The two files must list the same places in the same order.
 #
 # **In** the training file, 34 MB. It is fetched from the organisers' link if it is not in `data/`. **Out** the training tensors, the real labels, the fresh places and the vote's class at them.
 #
 # The vote takes about 70 s on 8 cores and about 3 minutes on 2. The cell prints its rate.
 
 # %%
-# Cell 5 — Load the data, ask the vote, and put the training data on the graphics card
+# Cell 5 — Load the data, get the places and their targets, and put the training data on the graphics card
 t0 = time.perf_counter()
 coords_f32, labels = load_5km_data()
-print(f"Loaded {len(labels):,} training points in {time.perf_counter() - t0:.1f} s")
+N_TRAIN = len(labels)                                            # the first N_TRAIN training places are the training points
+print(f"Loaded {N_TRAIN:,} training points in {time.perf_counter() - t0:.1f} s")
 tree = cKDTree(to_xyz_f64(coords_f32[:, 0], coords_f32[:, 1]))
 TEACHER_SMOOTH_KM = TEACHER_SMOOTH_SPACINGS * SPACING_KM
 
@@ -1193,34 +1226,44 @@ def vote(points: np.ndarray, loo: bool = False) -> np.ndarray:
 
 
 t0 = time.perf_counter()
-train_gap = np.concatenate((sample_gap_coords(coords_f32, labels, N_NEAR, seed=0, tree=tree),
-                            even_places(coords_f32, N_EVEN, seed=31)))
 fresh = even_places(coords_f32, N_FRESH, seed=32)                 # a separate draw, never trained on
-
-x_all = np.ascontiguousarray(np.concatenate((coords_f32, train_gap)), dtype=np.float32)
-p_all = np.concatenate((vote(coords_f32, loo=True), vote(train_gap))).astype(np.float32, copy=False)
 fresh_vote_cls = vote(fresh).argmax(1)
 d_near = tree.query(to_xyz_f64(fresh[:, 0], fresh[:, 1]), k=1, workers=N_CORES)[0]
 far = 2.0 * R_KM * np.arcsin(np.clip(0.5 * d_near, 0.0, 1.0)) > 0.5 * SPACING_KM
-n_asked = len(x_all) + len(fresh)
-seconds = time.perf_counter() - t0
-print(f"The vote answered at {n_asked:,} places in {seconds:.0f} s ({n_asked / seconds:,.0f} places per second on {N_CORES} cores)")
 print(f"Fresh places farther than half a spacing from every training point {100 * far.mean():.1f} % (our tested runs had 29.5 %)")
-del train_gap, d_near
+
+if PLACES_FILE:                       # the training places come from a file, so they match a teacher file row by row
+    x_all = np.ascontiguousarray(np.load(PLACES_FILE), dtype=np.float32)
+    assert x_all.ndim == 2 and x_all.shape[1] == 2 and len(x_all) >= N_TRAIN, x_all.shape
+    assert bool((x_all[:N_TRAIN] == coords_f32).all()), "the first rows of the places file must be the training points"
+else:
+    train_gap = np.concatenate((sample_gap_coords(coords_f32, labels, N_NEAR, seed=0, tree=tree),
+                                even_places(coords_f32, N_EVEN, seed=31)))
+    x_all = np.ascontiguousarray(np.concatenate((coords_f32, train_gap)), dtype=np.float32)
+    del train_gap
+
+if TEACHER_FILE:                      # learn from other class shares than the vote's. Same places, same order
+    p_all = np.load(TEACHER_FILE).astype(np.float32)
+    assert p_all.shape == (len(x_all), NUM_CLASSES), (p_all.shape, len(x_all))
+    assert bool(np.isfinite(p_all).all()) and abs(float(p_all[:100_000].astype(np.float64).sum(axis=1).mean()) - 1.0) < 0.01
+    print(f"Teacher shares loaded from {TEACHER_FILE} for {len(x_all):,} places")
+else:
+    p_all = np.concatenate((vote(coords_f32, loo=True), vote(x_all[N_TRAIN:]))).astype(np.float32, copy=False)
+seconds = time.perf_counter() - t0
+print(f"Places and targets ready in {seconds:.0f} s on {N_CORES} cores, {len(x_all):,} training places")
+del d_near
 tree = None                                                      # free the search tree, it is not needed any more
 
-# Keep the training data on the graphics card when it fits (about 0.8 GB), so no step waits for a copy.
-on_card = DEVICE.type == "cuda" and (x_all.nbytes + p_all.nbytes) < 2_500_000_000
+# Keep the training data on the graphics card when it takes under 40 percent of the card, so no step waits for a copy.
+card_bytes = torch.cuda.get_device_properties(0).total_memory if DEVICE.type == "cuda" else 0
+on_card = DEVICE.type == "cuda" and (x_all.nbytes + p_all.nbytes) < 0.4 * card_bytes
 store = DEVICE if on_card else torch.device("cpu")
 x_t = torch.from_numpy(x_all).to(store)
 p_t = torch.from_numpy(p_all).to(store)
+y_t = torch.from_numpy(labels.astype(np.int64)).to(store)        # the real labels, for the "labels" run
 del x_all, p_all
 gc.collect()
 print(f"Training data, {len(x_t):,} places, is kept on {store}")
-
-N_TRAIN = len(labels)                                            # the first N_TRAIN rows of x_t are the training points
-y_t = torch.from_numpy(labels.astype(np.int64)).to(store)        # the real labels, for the "labels" run
-assert bool((x_t[:N_TRAIN].cpu() == torch.from_numpy(coords_f32)).all())
 
 # %% [markdown]
 # ## Cell 6 — Train, write the file, check, and apply the gate
@@ -1267,7 +1310,7 @@ def train_grid(model: HEALPix12FaceSIRENField, name: str) -> tuple[HEALPix12Face
         else:
             fit_loss = F.cross_entropy(logits, y_t[idx].to(DEVICE, non_blocking=True))
         loss = fit_loss
-        if step % 2 == 0:
+        if SIZE_WEIGHT > 0 and step % 2 == 0:
             loss = loss + SIZE_WEIGHT * model.compressibility_loss()
         opt.zero_grad(set_to_none=True)
         loss.backward()
@@ -1301,15 +1344,18 @@ def train_grid(model: HEALPix12FaceSIRENField, name: str) -> tuple[HEALPix12Face
 def export_and_check(model: HEALPix12FaceSIRENField, name: str, train_seconds: float, steps_per_s: float) -> dict:
     """Write the hand-in zip, ask the file itself, apply the gate. Out one row, which is also added to the log of runs."""
     t0 = time.perf_counter()
-    out_zip = OUT_DIR / f"hybrid_grid12_{HEALPIX_NSIDES[0]}_{HEALPIX_NSIDES[1]}_{name}.zip"
-    info = export_pytorch_to_zip(HEALPix12FaceInt8Export(model), out_zip, use_external_data=False, use_zopfli=True, zopfli_iters=20)
+    out_zip = OUT_DIR / f"hybrid_grid12_{'_'.join(str(n) for n in HEALPIX_NSIDES)}_{name}{'_' + TAG if TAG else ''}.zip"
+    big = sum(p.numel() for p in model.parameters()) > 50_000_000          # a large model keeps its grids in a second file
+    info = export_pytorch_to_zip(HEALPix12FaceInt8Export(model), out_zip, use_external_data=big, use_zopfli=not big, zopfli_iters=20)
     same = predict_with_zip(out_zip, fresh, n_threads=N_CORES) == fresh_vote_cls
     back = predict_with_zip(out_zip, coords_f32, n_threads=N_CORES) == labels
     audit = verify_submission_zip(out_zip, timing_coords=coords_f32, label_check_threads=N_CORES)   # timed on one core, on real training points
     assert audit["ir_version"] <= 9 and audit["opset"] <= 18, audit
     row = {
         "when": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "target": name, "nsides": list(HEALPIX_NSIDES), "frames": N_FRAMES, "channels": CHANNELS, "hidden": HIDDEN_DIM,
+        "target": "teacher" if (TEACHER_FILE and name == "vote") else name,
+        "teacher_file": Path(TEACHER_FILE).name if TEACHER_FILE else "", "tag": TAG, "places": int(len(x_t)),
+        "nsides": list(HEALPIX_NSIDES), "frames": N_FRAMES, "channels": CHANNELS, "hidden": HIDDEN_DIM,
         "steps": STEPS, "batch": BATCH, "lr": LR, "size_weight": SIZE_WEIGHT,
         "weights": sum(p.numel() for p in model.parameters()),
         "grid_numbers_per_label": round(grid_numbers_per_label(), 3),
@@ -1327,7 +1373,10 @@ def export_and_check(model: HEALPix12FaceSIRENField, name: str, train_seconds: f
         "file": out_zip.name,
         "md5": info.get("md5"),
     }
-    if name == "vote":
+    if name == "vote" and TEACHER_FILE:
+        row["gate"] = "none, this run learns from another teacher and the upload is its test"
+        row["gate_passed"] = None
+    elif name == "vote":
         row["gate"] = f"agrees at {GATE_AGREE_PCT} % or more, and under 450 s"
         row["gate_passed"] = bool(row["agree_pct"] >= GATE_AGREE_PCT and audit["under_450s_safe"])
     else:
@@ -1374,14 +1423,15 @@ rows = []
 if RUNS_LOG.exists():
     rows = [json.loads(line) for line in RUNS_LOG.read_text(encoding="utf-8").splitlines() if line.strip()]
 head = (f"{'target':<8}{'grids':>9}{'per label':>11}{'MB':>7}{'agrees %':>10}{'far out %':>11}{'labels back %':>15}"
-        f"{'wrong':>11}{'grader s':>10}{'train min':>11}{'gate':>8}")
+        f"{'wrong':>11}{'grader s':>10}{'train min':>11}{'gate':>8}  tag")
 print(head)
 print("-" * len(head))
 for r in rows:
     grids = "+".join(str(n) for n in r["nsides"])
+    gate = {True: "passed", False: "failed"}.get(r["gate_passed"], "-")
     print(f"{r['target']:<8}{grids:>9}{r['grid_numbers_per_label']:>11.2f}{r['size_mb']:>7.2f}{r['agree_pct']:>10.2f}{r['agree_far_pct']:>11.2f}"
           f"{r['labels_back_pct']:>15.2f}{r['wrong_labels']:>11,}{r['proj_6m5_cpu_s']:>10.1f}{r['train_min']:>11.1f}"
-          f"{('passed' if r['gate_passed'] else 'failed'):>8}")
+          f"{gate:>8}  {r.get('tag', '')}")
 print(f"{len(rows)} runs in {RUNS_LOG}")
 
 # %% [markdown]

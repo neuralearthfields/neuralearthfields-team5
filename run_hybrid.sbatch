@@ -30,6 +30,12 @@ cd "$SLURM_SUBMIT_DIR"
 
 # Only one of the two trainings. Remove the # to use it.
 # export HYBRID_RUNS="labels"
+#
+# Every other switch can be set the same way, here or in front of the sbatch command. A larger network that
+# learns from another teacher, for example
+#   HYBRID_RUNS=vote HYBRID_NSIDES=96,768 HYBRID_STEPS=60000 HYBRID_SIZE_WEIGHT=0 HYBRID_TAG=teacher \
+#   HYBRID_PLACES_FILE=outputs/places_train.npy HYBRID_TEACHER_FILE=outputs/teacher_train.npy sbatch run_hybrid.sbatch
+# Give every job its own HYBRID_TAG, so two jobs never write the same file name.
 
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 python -u hybrid_grid.py
