@@ -191,6 +191,11 @@ SAVE_PLACES = _from_job("SAVE_PLACES", False, bool)       # True writes the plac
 TEACHER_FILE = _from_job("TEACHER_FILE", "", str)         # class shares from another teacher, for the same places in the same order
 SET = _from_job("SET", "", str)                           # a word added to the names of the saved places files, for example _big
 PLACES_ONLY = _from_job("PLACES_ONLY", False, bool)       # True stops after the places are saved, without any training
+LABELS_ONLY = _from_job("LABELS_ONLY", False, bool)       # True trains on the real labels at the training points only, to memorise them
+REGION = _from_job("REGION", "", str)                     # "k/K" trains only on strip k of K strips of longitude, for one network per strip
+WEIGHT_DECAY = _from_job("WEIGHT_DECAY", WEIGHT_DECAY, float)
+HARD_SHARE = _from_job("HARD_SHARE", 0.0, float)          # the share of each batch drawn from the places the network still gets wrong
+HARD_FROM = _from_job("HARD_FROM", 0.25, float)           # the share of the steps after which that starts
 print(f"Device {DEVICE} | processor cores {N_CORES} | onnxruntime {onnxruntime.__version__} | runs {RUNS} | "
       f"net {WIDTH}x{DEPTH} | steps {STEPS:,} | proper sine start {SIREN_INIT} | tag {TAG!r}")
 
@@ -1145,16 +1150,24 @@ def vote(points: np.ndarray, loo: bool = False) -> np.ndarray:
 
 
 t0 = time.perf_counter()
-train_gap = np.concatenate((sample_gap_coords(coords_f32, labels, N_NEAR, seed=0, tree=tree),
-                            even_places(coords_f32, N_EVEN, seed=31)))
+if LABELS_ONLY:                       # no in-between places are needed to memorise the labels
+    train_gap = np.zeros((0, 2), dtype=np.float32)
+else:
+    train_gap = np.concatenate((sample_gap_coords(coords_f32, labels, N_NEAR, seed=0, tree=tree),
+                                even_places(coords_f32, N_EVEN, seed=31)))
 fresh = even_places(coords_f32, N_FRESH, seed=32)                 # a separate draw, never trained on
 
-x_all = np.ascontiguousarray(np.concatenate((coords_f32, train_gap)), dtype=np.float32)
-p_all = np.concatenate((vote(coords_f32, loo=True), vote(train_gap))).astype(np.float32, copy=False)
+if LABELS_ONLY:                       # memorise the real labels at the training points, nothing in between
+    x_all = np.ascontiguousarray(coords_f32, dtype=np.float32)
+    p_all = np.zeros((len(labels), NUM_CLASSES), dtype=np.float32)
+    p_all[np.arange(len(labels)), labels] = 1.0          # the whole share on the true class
+else:
+    x_all = np.ascontiguousarray(np.concatenate((coords_f32, train_gap)), dtype=np.float32)
+    p_all = np.concatenate((vote(coords_f32, loo=True), vote(train_gap))).astype(np.float32, copy=False)
 fresh_vote_cls = vote(fresh).argmax(1)
 d_near = tree.query(to_xyz_f64(fresh[:, 0], fresh[:, 1]), k=1, workers=N_CORES)[0]
 far = 2.0 * R_KM * np.arcsin(np.clip(0.5 * d_near, 0.0, 1.0)) > 0.5 * SPACING_KM
-n_asked = len(x_all) + len(fresh)
+n_asked = len(fresh) if LABELS_ONLY else len(x_all) + len(fresh)
 seconds = time.perf_counter() - t0
 print(f"The vote answered at {n_asked:,} places in {seconds:.0f} s ({n_asked / seconds:,.0f} places per second on {N_CORES} cores)")
 print(f"Fresh places farther than half a spacing from every training point {100 * far.mean():.1f} % (our tested runs had 29.5 %)")
@@ -1178,6 +1191,49 @@ if TEACHER_FILE:                      # learn from other class shares than the v
     del other
 del train_gap, d_near
 tree = None                                                      # free the search tree, it is not needed any more
+
+
+
+def strip_cuts(lon: np.ndarray, n_strips: int) -> np.ndarray:
+    """The n_strips - 1 longitudes that cut the training points into strips of nearly equal size, as float32.
+
+    A point with lon < cut[0] is in strip 0, with cut[j-1] <= lon < cut[j] in strip j. Each cut lies between two
+    neighbouring longitudes of the sorted points. The numbers are float32 because the joined hand-in model
+    compares float32 with float32, and it must put every training point into the same strip as this code does.
+    """
+    s = np.sort(np.asarray(lon, dtype=np.float32))
+    cuts = []
+    for j in range(1, n_strips):
+        i = int(round(j * len(s) / n_strips))
+        while i < len(s) - 1 and not (s[i - 1] < s[i]):       # step right until two neighbours differ
+            i += 1
+        lo, hi = np.float32(s[i - 1]), np.float32(s[i])
+        mid = np.float32((np.float64(lo) + np.float64(hi)) / 2.0)
+        if not (lo < mid <= hi):                               # the two are neighbouring floats, take the upper one
+            mid = hi
+        cuts.append(mid)
+    cuts = np.asarray(cuts, dtype=np.float32)
+    assert len(cuts) == n_strips - 1 and bool(np.all(np.diff(cuts) > 0)), cuts
+    return cuts
+
+
+REGION_ROWS = None                    # the rows of the training file this run answers for. None means all of them
+if REGION:
+    assert LABELS_ONLY, "BASELINE_REGION needs BASELINE_LABELS_ONLY=1"
+    reg_k, reg_n = (int(v) for v in REGION.split("/"))
+    assert 0 <= reg_k < reg_n, REGION
+    cuts = strip_cuts(coords_f32[:, 0], reg_n)
+    strip_of = np.searchsorted(cuts, coords_f32[:, 0], side="right")       # how many cuts lie at or below the longitude
+    REGION_ROWS = np.flatnonzero(strip_of == reg_k)
+    x_all, p_all = x_all[REGION_ROWS], p_all[REGION_ROWS]
+    cuts_file = OUT_DIR / f"strips_{reg_n}.json"
+    cuts_tmp = OUT_DIR / f"strips_{reg_n}.json.{reg_k}.{os.getpid()}.part"
+    cuts_tmp.write_text(json.dumps({"n_strips": reg_n, "cuts": [float(c) for c in cuts],
+                                    "points_per_strip": np.bincount(strip_of, minlength=reg_n).tolist()}), encoding="utf-8")
+    os.replace(cuts_tmp, cuts_file)                            # every job of the set writes the same numbers
+    west = "-180" if reg_k == 0 else f"{float(cuts[reg_k - 1]):.4f}"
+    east = "180" if reg_k == reg_n - 1 else f"{float(cuts[reg_k]):.4f}"
+    print(f"Strip {reg_k} of {reg_n}, longitude {west} to {east}, {len(REGION_ROWS):,} training points. The cuts are in {cuts_file}")
 
 # Keep the training data on the graphics card when it takes under 40 percent of the card, so no step waits for a copy.
 card_bytes = torch.cuda.get_device_properties(0).total_memory if DEVICE.type == "cuda" else 0
@@ -1207,6 +1263,17 @@ print(f"Training data, {len(x_t):,} places, is kept on {store}")
 
 # %%
 # Cell 6 — For every entry of RUNS, train against the vote, write the hand-in zip, and ask the finished file
+@torch.no_grad()
+def wrong_places(model: ImplicitField) -> torch.Tensor:
+    """The rows of the training data where the network's top class is not the target's top class."""
+    found = []
+    for a in range(0, len(x_t), 262_144):
+        xb = x_t[a:a + 262_144].to(DEVICE)
+        miss = model.net(model.pe(xb)).argmax(1) != p_t[a:a + 262_144].to(DEVICE).argmax(1)
+        found.append(torch.nonzero(miss).flatten() + a)
+    return torch.cat(found).to(store)
+
+
 def train_field(model: ImplicitField, name: str) -> tuple[ImplicitField, float, float]:
     """Train one network against the vote. Out the network on the processor, the seconds, and the steps per second."""
     model = model.to(DEVICE).train()
@@ -1217,9 +1284,18 @@ def train_field(model: ImplicitField, name: str) -> tuple[ImplicitField, float, 
     opt = torch.optim.AdamW(groups)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=STEPS, eta_min=LR_END)
     gen = torch.Generator(device=store).manual_seed(109)
+    hard_idx, n_wrong = None, -1                            # the places still wrong, looked up again every 100 steps
     t0 = time.perf_counter()
     for step in range(1, STEPS + 1):
         idx = torch.randint(0, len(x_t), (BATCH,), device=store, generator=gen)
+        if HARD_SHARE > 0 and step > HARD_FROM * STEPS:
+            if hard_idx is None or step % 100 == 0:
+                hard_idx = wrong_places(model)
+                n_wrong = int(len(hard_idx))
+            if n_wrong > 0:                                 # part of the batch comes from the places still wrong
+                n_hard = min(int(HARD_SHARE * BATCH), 256 * n_wrong, BATCH)
+                pick = torch.randint(0, n_wrong, (n_hard,), device=store, generator=gen)
+                idx[:n_hard] = hard_idx[pick]
         xb = x_t[idx].to(DEVICE, non_blocking=True)
         pb = p_t[idx].to(DEVICE, non_blocking=True)
         if pe_params:
@@ -1235,7 +1311,8 @@ def train_field(model: ImplicitField, name: str) -> tuple[ImplicitField, float, 
         sched.step()
         if step % 1500 == 0 or step == STEPS:
             rate = step / (time.perf_counter() - t0)
-            print(f"[{name}] step {step:6,}/{STEPS:,} | loss against the vote {float(loss.detach()):.4f} | {rate:.1f} steps per second")
+            still = f" | still wrong {n_wrong:,} of {len(x_t):,}" if n_wrong >= 0 else ""
+            print(f"[{name}] step {step:6,}/{STEPS:,} | loss against the target {float(loss.detach()):.4f} | {rate:.1f} steps per second{still}", flush=True)
     if DEVICE.type == "cuda":
         torch.cuda.synchronize()
     seconds = time.perf_counter() - t0
@@ -1248,13 +1325,17 @@ def export_and_check(model: ImplicitField, name: str, train_seconds: float, step
     out_zip = OUT_DIR / f"implicit_{name.replace('+', '_')}_{WIDTH}x{DEPTH}{'_' + TAG if TAG else ''}.zip"
     info = export_pytorch_to_zip(model, out_zip, use_external_data=False, use_zopfli=False)
     same = predict_with_zip(out_zip, fresh, n_threads=N_CORES) == fresh_vote_cls
-    back = predict_with_zip(out_zip, coords_f32, n_threads=N_CORES) == labels
-    audit = verify_submission_zip(out_zip, timing_coords=coords_f32, label_check_threads=N_CORES)   # timed on one core, on real training points
+    if REGION_ROWS is None:
+        back = predict_with_zip(out_zip, coords_f32, n_threads=N_CORES) == labels
+    else:                                                    # a network for one strip is asked about its own strip only
+        back = predict_with_zip(out_zip, coords_f32[REGION_ROWS], n_threads=N_CORES) == labels[REGION_ROWS]
+    audit = verify_submission_zip(out_zip, timing_coords=coords_f32 if REGION_ROWS is None else coords_f32[REGION_ROWS], label_check_threads=N_CORES)   # timed on one core, on real training points
     assert audit["ir_version"] <= 9 and audit["opset"] <= 18, audit
     row = {
         "when": time.strftime("%Y-%m-%d %H:%M:%S"),
         "pe": name, "width": WIDTH, "depth": DEPTH, "shortcut": SHORTCUT, "first_factor": FIRST_FACTOR,
-        "siren_init": SIREN_INIT, "tag": TAG, "teacher": Path(TEACHER_FILE).name if TEACHER_FILE else "vote",
+        "siren_init": SIREN_INIT, "tag": TAG, "teacher": "labels" if LABELS_ONLY else (Path(TEACHER_FILE).name if TEACHER_FILE else "vote"),
+        "region": REGION, "labels_only": LABELS_ONLY, "hard_share": HARD_SHARE, "weight_decay": WEIGHT_DECAY,
         "learned_waves": LEARNED_WAVES,
         "sh_degrees": SH_DEGREES, "wave_scales": WAVE_SCALES, "random_directions": RANDOM_DIRECTIONS,
         "steps": STEPS, "batch": BATCH, "lr": LR,
@@ -1279,7 +1360,7 @@ def export_and_check(model: ImplicitField, name: str, train_seconds: float, step
         f.flush()
         os.fsync(f.fileno())
     print(f"[{name}] {out_zip.name} | {row['size_mb']:.2f} MB | agrees with the vote at {row['agree_pct']:.2f} % of {len(fresh):,} fresh places "
-          f"(far out {row['agree_far_pct']:.2f} %) | training labels given back {row['labels_back_pct']:.2f} % | "
+          f"(far out {row['agree_far_pct']:.2f} %) | training labels given back {row['labels_back_pct']:.2f} %, wrong {row['wrong_labels']:,} of {len(back):,} | "
           f"grader time {row['proj_6m5_cpu_s']:.1f} s | file and checks took {time.perf_counter() - t0:.0f} s")
     if not audit["under_450s_safe"]:
         print(f"[{name}] NOTE: the projected time is over our safety line of 450 s. The grader's limit is 600 s.")
