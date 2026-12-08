@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Team 5 - A satellite teacher, a coordinate student</title>
+<style>
+/* ===== base, one scaled 16 by 9 stage per slide, so a slide can never scroll ===== */
+:root{--ink:#111;--ink2:#5c5c5c;--ink3:#8c8c8c;--red:#e3242b;--c1:#257de0;--c1l:#84b9f3;--ease:cubic-bezier(.16,1,.3,1)}
+*{box-sizing:border-box}
+html{scroll-snap-type:y mandatory}
+html,body{margin:0;background:#fff;color:var(--ink)}
+body{font-family:Bahnschrift,"DIN Alternate","Segoe UI",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.slide{height:100vh;width:100%;display:grid;place-items:center;scroll-snap-align:start;scroll-snap-stop:always;overflow:hidden;position:relative;background:#fff}
+.stage{--w:min(100vw,177.78vh);width:var(--w);height:calc(var(--w)*.5625);font-size:calc(var(--w)/64);position:relative;overflow:hidden;padding:2.5em 3.2em 2.6em 4.2em;display:flex;flex-direction:column;
+  background:repeating-linear-gradient(90deg,transparent 0,transparent calc(100%/12 - 1px),#f1f1f1 calc(100%/12 - 1px),#f1f1f1 calc(100%/12)) #fff}
+@supports (height:100dvh){.slide{height:100dvh}.stage{--w:min(100vw,177.78dvh)}}
+.stage::after{content:"";position:absolute;left:0;top:0;bottom:0;width:.55em;background:var(--red)}
+p{margin:0}
+.kicker{font-size:.72em;font-weight:700;letter-spacing:.14em;text-transform:uppercase}
+.kicker b{color:var(--red);margin-right:.9em}
+h1{font-size:5.2em;line-height:.96;font-weight:700;letter-spacing:-.015em;margin:.22em 0 .3em}
+h2{font-size:2.45em;line-height:1.05;font-weight:700;letter-spacing:-.01em;margin:.22em 0 .6em}
+.lead{font-size:1.2em;color:var(--ink2);line-height:1.3;max-width:38em}
+.sm{font-size:.8em;color:var(--ink2);line-height:1.38}
+.pg{position:absolute;right:3.2em;bottom:1.1em;font-size:.62em;color:var(--ink3);letter-spacing:.1em;font-variant-numeric:tabular-nums}
+.who{position:absolute;left:4.2em;bottom:1.1em;font-size:.62em;color:var(--ink3);letter-spacing:.1em;text-transform:uppercase}
+.cols{display:grid;grid-template-columns:var(--c,1fr 1fr);gap:var(--g,2.4em);align-items:start}
+svg{display:block;width:100%;height:auto;overflow:visible;font-family:inherit}
+svg text{fill:var(--ink)}
+svg .t2{fill:var(--ink2)}
+svg [data-at],svg .reveal,svg .tb,svg .growy{transform-box:fill-box}
+
+/* figures */
+.team{display:flex;gap:1.3em;align-items:center;font-size:1.3em;font-weight:700;margin-top:1.15em}
+.team b{background:var(--red);color:#fff;padding:.22em .7em .16em;letter-spacing:.1em;text-transform:uppercase;font-size:.78em}
+.team i{font-style:normal;color:var(--ink3);font-weight:400}
+.tiles{display:grid;grid-template-columns:repeat(var(--n,4),1fr);gap:1.6em}
+.tile{border-top:2px solid var(--ink);padding-top:.5em}
+.tile .v{font-size:2em;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+.tile .v.k{color:var(--red)}
+.tile .v.g{color:var(--ink3)}
+.tile .l{font-size:.82em;color:var(--ink2);margin-top:.45em;line-height:1.3}
+.row{display:grid;grid-template-columns:2.2em 1fr;gap:.6em;padding:.62em 0;border-top:2px solid var(--ink)}
+.row .n{font-size:1.9em;font-weight:700;color:var(--red);line-height:.95}
+.row .t{font-size:1.14em;font-weight:700;line-height:1.2}
+.row .d{font-size:.86em;color:var(--ink2);margin-top:.2em;line-height:1.3}
+.sc{display:grid;grid-template-columns:6.6em 1fr;gap:.9em;padding:.62em 0;border-top:2px solid var(--ink);align-items:baseline}
+.sc .n{font-size:1.9em;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+.sc .n.k{color:var(--red)}
+.sc .t{font-size:.95em;line-height:1.3;color:var(--ink2)}
+.sc .t b{color:var(--ink);font-weight:700}
+.pts{list-style:none;margin:0;padding:0}
+.pts li{padding:.6em 0;border-top:2px solid var(--ink);font-size:1.08em;line-height:1.3}
+.pts.s li{font-size:.94em;padding:.55em 0}
+.pts li b{font-weight:700}
+.pts li span{display:block;color:var(--ink2);font-size:.9em;margin-top:.15em}
+.hd{font-size:.72em;font-weight:700;letter-spacing:.14em;text-transform:uppercase;margin-bottom:.7em}
+.hd.r{color:var(--red)}
+.cap{font-size:.74em;color:var(--ink3);margin-top:.8em;line-height:1.35}
+.key{font-size:1.02em;font-weight:700;border-left:.3em solid var(--red);padding-left:.7em;margin-top:1.2em;line-height:1.3}
+.lgd{display:flex;gap:1.4em;font-size:.78em;color:var(--ink2);margin-bottom:.4em;align-items:center}
+.lgd i{display:inline-block;width:.8em;height:.8em;border-radius:50%;margin-right:.45em;vertical-align:-.05em}
+
+/* steps, the current step is black, the others wait in grey */
+.steps{list-style:none;margin:0;padding:0;counter-reset:s}
+.steps li{counter-increment:s;display:grid;grid-template-columns:1.5em 1fr;gap:.3em;padding:.55em 0;border-top:2px solid var(--ink);font-size:1.04em;line-height:1.3}
+.steps li::before{content:counter(s);color:var(--red);font-weight:700}
+.js .steps li{color:#b9b9b9;border-top-color:#dcdcdc;transition:color .2s linear,border-color .2s linear}
+.js .steps li.lit{color:var(--ink2);border-top-color:#b0b0b0}
+.js .steps li.now{color:var(--ink);border-top-color:var(--ink)}
+
+/* ===== motion. Things arrive by moving a short way and stop. No bounce, no blur, nothing loops ===== */
+.js .reveal{opacity:0;transform:translateY(.9em);transition:transform .42s var(--ease),opacity .2s linear;transition-delay:calc(var(--i,0)*70ms)}
+.js .visible .reveal{opacity:1;transform:none}
+.js [data-at]{opacity:0;transform:translateY(.5em);transition:transform .4s var(--ease),opacity .2s linear}
+.js [data-at].on{opacity:1;transform:none}
+.js .growy{transform:scaleY(0);transform-origin:center bottom;transition:transform .55s var(--ease);transition-delay:calc(var(--i,0)*45ms + .2s)}
+.js .visible .growy{transform:none}
+.js .ln{stroke-dashoffset:var(--len);transition:stroke-dashoffset .9s var(--ease) .25s}
+.js .visible .ln{stroke-dashoffset:0}
+.still *,.still *::before,.still *::after{transition:none!important;animation:none!important}
+.still .reveal,.still [data-at],.still .growy{opacity:1!important;transform:none!important}
+.still .ln{stroke-dashoffset:0!important}
+.still .steps li{color:var(--ink)!important;border-top-color:var(--ink)!important}
+@media (prefers-reduced-motion:reduce){
+  .js .reveal,.js [data-at]{transform:none!important;transition:opacity .15s linear!important}
+  .js .growy,.js .ln{transition:none!important}
+}
+
+/* notes and controls */
+.notes{display:none}
+#bar{position:fixed;left:0;top:0;height:3px;width:100%;background:var(--red);transform-origin:left;transform:scaleX(0);transition:transform .3s var(--ease);z-index:19}
+#notes{position:fixed;left:0;right:0;bottom:0;max-height:48vh;overflow:auto;background:#111;color:#f2f2f2;padding:1.1rem 1.4rem 1.3rem;font:400 1rem/1.5 "Segoe UI",Arial,sans-serif;z-index:20;border-top:4px solid var(--red)}
+#notes h4{margin:.9em 0 .25em;font-size:.78rem;letter-spacing:.12em;text-transform:uppercase;color:#ff9a9e}
+#notes h4:first-child{margin-top:0}
+#notes p{margin:.35em 0;max-width:80ch}
+#notes ul{margin:.3em 0;padding-left:1.2em;max-width:80ch}
+#nbtn{position:fixed;right:.6rem;top:.7rem;z-index:21;font:600 .72rem "Segoe UI",Arial,sans-serif;border:1px solid #bbb;background:#fff;color:#444;border-radius:.3rem;padding:.3rem .55rem;cursor:pointer;opacity:.5}
+#nbtn:hover{opacity:1}
+.still #nbtn,.still #bar,.still #notes{display:none!important}
+@media print{
+  html{scroll-snap-type:none}
+  .slide{height:100vh;break-after:page;page-break-after:always}
+  #nbtn,#bar,#notes{display:none!important}
+  .js .reveal,.js [data-at],.js .growy{opacity:1!important;transform:none!important}
+  .js .ln{stroke-dashoffset:0!important}
+  .js .steps li{color:var(--ink)!important;border-top-color:var(--ink)!important}
+  @page{size:1280px 720px;margin:0}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#111"/></marker>
+</defs></svg>
+<div id="bar"></div>
+<main>
+
+<!-- 1 title -->
+<section class="slide"><div class="stage">
+<p class="kicker reveal">Neural Earth Fields Hackathon · Bonn · 8 December 2026</p>
+<h1 class="reveal" style="--i:1">A satellite teacher,<br>a coordinate student</h1>
+<p class="lead reveal" style="--i:2">One network learns from satellite embeddings. The file we hand in gets only longitude and latitude.</p>
+<p class="team reveal" style="--i:3"><b>Team 5</b>Abhishek Singh<i>and</i>Jonathan Hecht</p>
+<div class="tiles reveal" style="--i:5;margin-top:auto">
+<div class="tile"><div class="v"><span class="count" data-to="75.86" data-dec="2">75.86</span> %</div><div class="l">right answers between the training points, our best file</div></div>
+<div class="tile"><div class="v"><span class="count" data-to="4.9" data-dec="1">4.9</span> MB</div><div class="l">one network of ours, 74.83 % by itself</div></div>
+<div class="tile"><div class="v count" data-to="196">196</div><div class="l">wrong labels of 5,504,940 with 16 small networks</div></div>
+<div class="tile"><div class="v k">0</div><div class="l">tables or grids in any model on these slides</div></div>
+</div>
+<aside class="notes">
+<h4>Say</h4>
+<p>We are team 5, Abhishek and Jonathan. Our question was simple. The file we hand in gets only longitude and latitude. Can it still learn from satellite data?</p>
+<p>Yes, through a teacher. A teacher network looks at satellite data. A student network copies the teacher's answers. Only the student goes into the file.</p>
+<h4>How this deck works</h4>
+<ul><li>Right arrow, space or a click moves on. On slide 2 it first walks through the four steps of the diagram.</li><li>Left arrow goes back. N shows these notes. F is full screen.</li><li>Hover over a dot or a bar to see its exact number.</li></ul>
+</aside>
+<span class="pg"></span></div></section>
+
+<!-- 2 the idea -->
+<section class="slide" data-steps="4"><div class="stage">
+<p class="kicker reveal"><b class="no">02</b>The idea</p>
+<h2 class="reveal" style="--i:1">The teacher sees the Earth, the student only gets coordinates</h2>
+<div class="cols" style="--c:1.5fr 1fr;--g:2.6em">
+<div>
+<svg viewBox="0 0 700 312" role="img" aria-label="Satellite embeddings and the neighbour vote feed a teacher. The teacher answers at 15.5 million places. A student network learns these answers from coordinates only and becomes the hand-in file.">
+<g data-at="1">
+<rect x="1" y="6" width="204" height="76" fill="#fff" stroke="#111" stroke-width="2"/>
+<text x="103" y="38" text-anchor="middle" font-size="16" font-weight="700">AlphaEarth embeddings</text>
+<text class="t2" x="103" y="60" text-anchor="middle" font-size="13">256 numbers, 320 m to 2.6 km</text>
+<rect x="1" y="104" width="204" height="76" fill="#fff" stroke="#111" stroke-width="2"/>
+<text x="103" y="136" text-anchor="middle" font-size="16" font-weight="700">Neighbour vote</text>
+<text class="t2" x="103" y="158" text-anchor="middle" font-size="13">training labels near a place</text>
+</g>
+<g data-at="2">
+<line x1="209" y1="46" x2="264" y2="78" stroke="#111" stroke-width="2" marker-end="url(#ah)"/>
+<line x1="209" y1="140" x2="264" y2="108" stroke="#111" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="270" y="46" width="170" height="94" fill="#fff" stroke="#111" stroke-width="3"/>
+<text x="355" y="82" text-anchor="middle" font-size="20" font-weight="700">Teacher</text>
+<text class="t2" x="355" y="104" text-anchor="middle" font-size="13">needs satellite data</text>
+<text class="t2" x="355" y="122" text-anchor="middle" font-size="13">83.82 % on unseen land</text>
+</g>
+<g data-at="3">
+<line x1="444" y1="93" x2="492" y2="93" stroke="#111" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="498" y="46" width="201" height="94" fill="#f3f3f3" stroke="#111" stroke-width="2"/>
+<text x="598" y="80" text-anchor="middle" font-size="17" font-weight="700">15,504,940 places</text>
+<text class="t2" x="598" y="102" text-anchor="middle" font-size="13">its class shares at the labels</text>
+<text class="t2" x="598" y="120" text-anchor="middle" font-size="13">and at 10 million places between</text>
+</g>
+<g data-at="4">
+<line x1="598" y1="144" x2="598" y2="204" stroke="#111" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="270" y="210" width="429" height="96" fill="#111"/>
+<text x="484" y="245" text-anchor="middle" font-size="20" font-weight="700" style="fill:#fff">Student</text>
+<text x="484" y="267" text-anchor="middle" font-size="13" style="fill:#cfcfcf">512 trained waves, then a sine network, 5 layers of 512</text>
+<text x="484" y="288" text-anchor="middle" font-size="14" font-weight="700" style="fill:#fff">gets longitude and latitude only</text>
+<line x1="266" y1="258" x2="211" y2="258" stroke="#111" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="1" y="214" width="204" height="88" style="fill:var(--red)"/>
+<text x="103" y="252" text-anchor="middle" font-size="19" font-weight="700" style="fill:#fff">model.onnx</text>
+<text x="103" y="275" text-anchor="middle" font-size="14" style="fill:#fff">4.9 MB, the hand-in file</text>
+</g>
+</svg>
+</div>
+<div>
+<ol class="steps">
+<li data-lit="1">Read satellite embeddings where we have labels and in between</li>
+<li data-lit="2">Train a teacher on the embeddings and the neighbour vote</li>
+<li data-lit="3">Let the teacher answer at 15.5 million places</li>
+<li data-lit="4">Train a student on those answers. It gets coordinates only</li>
+</ol>
+<p class="key" data-at="4">No table and no grid in the file. Coordinates, waves, a network, classes.</p>
+</div>
+</div>
+<aside class="notes">
+<h4>Say, one click per step</h4>
+<ul>
+<li>Step 1. We have two sources. Satellite embeddings, and a vote of the training labels near a place.</li>
+<li>Step 2. A small teacher network learns from both. It is good, but it needs satellite data, so it cannot be handed in.</li>
+<li>Step 3. So we let the teacher answer at 15.5 million places. These are the 5.5 million training points and 10 million places in between.</li>
+<li>Step 4. The student learns these answers. The student only gets longitude and latitude. It is our hand-in file, 4.9 MB.</li>
+</ul>
+<h4>The words, in plain terms</h4>
+<ul>
+<li>Embedding. A list of 64 numbers for a place, computed by the AlphaEarth model of Google DeepMind from one year of satellite pictures. Places that look alike from space get similar numbers. We read four layers of it, from 320 m to 2.6 km per pixel, so 256 numbers per place.</li>
+<li>Neighbour vote. The nearest training points vote for their class. Close points count more.</li>
+<li>Teacher and student. The student is trained to give the same class shares as the teacher. The usual name is distillation.</li>
+<li>Trained waves. The place is turned into many sine and cosine values, so the network can draw sharp borders. The directions and lengths of the waves are trained too.</li>
+</ul>
+<h4>If they ask</h4>
+<ul>
+<li>Is this data allowed? Yes. Rule 2 lists AlphaEarth embeddings. Land cover maps are not allowed and we used none.</li>
+<li>Why not put the embeddings into the file? The file only gets coordinates. A stored grid of embeddings would be a table, and we did not want a table.</li>
+</ul>
+</aside>
+<span class="who">Team 5</span><span class="pg"></span></div></section>
+
+<!-- 3 the teacher -->
+<section class="slide"><div class="stage">
+<p class="kicker reveal"><b class="no">03</b>The teacher</p>
+<h2 class="reveal" style="--i:1">Satellite embeddings lift the vote by 11 points on unseen land</h2>
+<div class="cols" style="--c:1.45fr 1fr;--g:2.6em">
+<div class="reveal" style="--i:2">
+<p class="hd">Right answers on 200 km blocks of land the teacher never saw</p>
+<svg id="teach" viewBox="0 0 660 300" role="img" aria-label="Neighbour vote alone 72.48 percent. Embeddings from 640 m 81.25 percent, joined with the vote 81.54 percent. Embeddings from 320 m 83.56 percent, joined with the vote 83.82 percent."></svg>
+</div>
+<div>
+<div class="row reveal" style="--i:3"><div class="n">1</div><div><div class="t">Allowed data</div><div class="d">AlphaEarth Foundations embeddings of 2021. No land cover map was used</div></div></div>
+<div class="row reveal" style="--i:4"><div class="n">2</div><div><div class="t">Cheap to read</div><div class="d">27,758 files, only the first 4.5 MB of each. The coarse layers sit at the front</div></div></div>
+<div class="row reveal" style="--i:5"><div class="n">3</div><div><div class="t">Finer helps</div><div class="d">Adding the 320 m layer gave 2.3 points more</div></div></div>
+</div>
+</div>
+<aside class="notes">
+<h4>Say</h4>
+<p>How good is the teacher? We tested it on whole blocks of land, 200 km wide, that it never saw in training.</p>
+<p>The neighbour vote alone is right at 72.48 %. The teacher with satellite embeddings is right at 83.82 %. That is 11 points more.</p>
+<p>The embeddings come in layers, from fine to coarse. With the layers from 640 m we got 81.54 %. Adding the 320 m layer gave 83.82 %. So finer data helps.</p>
+<h4>If they ask</h4>
+<ul>
+<li>Why join the embedding with the vote? The vote knows the labels nearby. The embedding knows what the ground looks like. Together they are a little better than the embedding alone, 83.82 against 83.56.</li>
+<li>How much data was that? About 87 GB in all. We never loaded whole files, only the start of each file, where the coarse layers are stored.</li>
+<li>Is this the same test as the leaderboard? No. This is our own test on held-back training labels. The leaderboard asks at hidden points.</li>
+</ul>
+<h4>Numbers from</h4>
+<p>The logs of our teacher runs on the cluster, versions 2 and 5.</p>
+</aside>
+<span class="who">Team 5</span><span class="pg"></span></div></section>
+
+<!-- 4 the model in the file -->
+<section class="slide"><div class="stage">
+<p class="kicker reveal"><b class="no">04</b>The model in the file</p>
+<h2 class="reveal" style="--i:1">All that goes into the file is waves and a small sine network</h2>
+<svg viewBox="0 0 1130 172" role="img" aria-label="Longitude and latitude become a point x, y, z on the globe. 512 trained waves turn it into 512 numbers. Five sine layers of 512 follow. A last layer gives 11 class scores.">
+<g class="reveal" style="--i:2">
+<rect x="1" y="16" width="172" height="124" fill="#fff" stroke="#111" stroke-width="2"/>
+<text x="87" y="72" text-anchor="middle" font-size="17" font-weight="700">longitude, latitude</text>
+<text class="t2" x="87" y="96" text-anchor="middle" font-size="14">one place on Earth</text>
+</g>
+<g class="reveal" style="--i:3">
+<line x1="177" y1="78" x2="212" y2="78" stroke="#111" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="218" y="16" width="162" height="124" fill="#fff" stroke="#111" stroke-width="2"/>
+<text x="299" y="62" text-anchor="middle" font-size="20" font-weight="700">x, y, z</text>
+<text class="t2" x="299" y="86" text-anchor="middle" font-size="14">a point on the globe</text>
+<text x="299" y="122" text-anchor="middle" font-size="14" font-weight="700">3 numbers</text>
+</g>
+<g class="reveal" style="--i:4">
+<line x1="384" y1="78" x2="419" y2="78" stroke="#111" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="425" y="16" width="244" height="124" fill="#fff" stroke="#111" stroke-width="3"/>
+<path d="M467 36q10 -12 20 0t20 0t20 0t20 0t20 0t20 0t20 0t20 0" fill="none" stroke="#257de0" stroke-width="2.5" stroke-linecap="round"/>
+<text x="547" y="68" text-anchor="middle" font-size="20" font-weight="700">512 trained waves</text>
+<text class="t2" x="547" y="90" text-anchor="middle" font-size="14">direction, length and shift</text>
+<text class="t2" x="547" y="107" text-anchor="middle" font-size="14">of every wave are trained</text>
+<text x="547" y="129" text-anchor="middle" font-size="14" font-weight="700">512 numbers</text>
+</g>
+<g class="reveal" style="--i:5">
+<line x1="673" y1="78" x2="708" y2="78" stroke="#111" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="714" y="16" width="244" height="124" fill="#111"/>
+<g fill="#84b9f3"><rect x="796" y="28" width="6" height="18" rx="2"/><rect x="814" y="28" width="6" height="18" rx="2"/><rect x="832" y="28" width="6" height="18" rx="2"/><rect x="850" y="28" width="6" height="18" rx="2"/><rect x="868" y="28" width="6" height="18" rx="2"/></g>
+<text x="836" y="68" text-anchor="middle" font-size="20" font-weight="700" style="fill:#fff">5 sine layers</text>
+<text x="836" y="90" text-anchor="middle" font-size="14" style="fill:#cfcfcf">512 wide, the last four are</text>
+<text x="836" y="107" text-anchor="middle" font-size="14" style="fill:#cfcfcf">averaged with their input</text>
+<text x="836" y="129" text-anchor="middle" font-size="14" font-weight="700" style="fill:#fff">512 numbers</text>
+</g>
+<g class="reveal" style="--i:6">
+<line x1="962" y1="78" x2="997" y2="78" stroke="#111" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="1003" y="16" width="126" height="124" fill="#fff" stroke="#111" stroke-width="2"/>
+<g fill="#84b9f3"><rect x="1017" y="38" width="6" height="10"/><rect x="1027" y="32" width="6" height="16"/><rect x="1037" y="41" width="6" height="7"/><rect x="1057" y="35" width="6" height="13"/><rect x="1067" y="42" width="6" height="6"/><rect x="1077" y="30" width="6" height="18"/><rect x="1087" y="40" width="6" height="8"/><rect x="1097" y="37" width="6" height="11"/><rect x="1107" y="43" width="6" height="5"/></g>
+<rect x="1047" y="24" width="6" height="24" fill="#257de0"/>
+<text x="1066" y="76" text-anchor="middle" font-size="19" font-weight="700">11 scores</text>
+<text class="t2" x="1066" y="100" text-anchor="middle" font-size="14">the highest</text>
+<text class="t2" x="1066" y="117" text-anchor="middle" font-size="14">is the class</text>
+</g>
+</svg>
+<div class="tiles reveal" style="--i:7;margin-top:.9em">
+<div class="tile"><div class="v count" data-to="1320978">1,320,978</div><div class="l">numbers in the file</div></div>
+<div class="tile"><div class="v">4.9 MB</div><div class="l">as the zip we hand in</div></div>
+<div class="tile"><div class="v">246 s</div><div class="l">for 6.5 million places on one core, our own timing</div></div>
+<div class="tile"><div class="v k">0</div><div class="l">stored labels, tables or grids</div></div>
+</div>
+<p class="key reveal" style="--i:8">The teacher, the satellite data and the vote are used in training only. None of it is in the file.</p>
+<aside class="notes">
+<h4>Say</h4>
+<p>This is everything that is in the hand-in file. A place comes in as longitude and latitude. We turn it into a point on the globe, so the date line and the poles are no special cases.</p>
+<p>Then 512 waves turn this point into 512 numbers. The waves are trained with the network. After that come five sine layers and a last layer with 11 scores, one per class.</p>
+<p>All of it is 1.3 million numbers, 4.9 MB. No satellite data and no label is stored.</p>
+<h4>The words, in plain terms</h4>
+<ul>
+<li>Trained waves. Each wave is a sine across the globe. Its direction, its length and its shift are numbers that training moves. Short waves let the network draw fine borders.</li>
+<li>Sine layer. Each unit adds up its inputs with weights and takes the sine. Sine networks are known as SIREN.</li>
+<li>Averaged with their input. The result of a layer is averaged with what went in. This shortcut keeps a deeper network stable in training.</li>
+</ul>
+<h4>If they ask</h4>
+<ul>
+<li>Why trained waves and not spherical harmonics? In our first runs the trained waves matched the teacher at 91.8 % of fresh places, spherical harmonics at 89.6 %.</li>
+<li>Is it within the limits? The file uses standard ONNX parts only, operator set 18.</li>
+</ul>
+</aside>
+<span class="who">Team 5</span><span class="pg"></span></div></section>
+
+<!-- 5 the student -->
+<section class="slide"><div class="stage">
+<p class="kicker reveal"><b class="no">05</b>The student</p>
+<h2 class="reveal" style="--i:1">Taught by the satellite teacher, the same 4.9 MB network gains 1.5 points</h2>
+<div class="cols" style="--c:1fr 1.12fr;--g:2.6em">
+<div>
+<div class="sc reveal" style="--i:2"><div class="n">73.36 %</div><div class="t"><b>Taught by the neighbour vote</b><br>4.9 MB, coordinates only</div></div>
+<div class="sc reveal" style="--i:3"><div class="n k">74.83 %</div><div class="t"><b>Same network, satellite teacher</b><br>4.9 MB, coordinates only</div></div>
+<div class="sc reveal" style="--i:4"><div class="n">75.86 %</div><div class="t"><b>Eight such networks averaged</b><br>41 MB, our best file, fourth of six</div></div>
+<p class="cap reveal" style="--i:5">Leaderboard accuracy at the hidden places between the training points. Each network trains in about 20 minutes on one A40.</p>
+</div>
+<div class="reveal" style="--i:3">
+<div class="lgd"><span><i style="background:#257de0"></i>Team 5</span><span><i style="background:#5c5c5c"></i>other teams</span><span>public board, 8 December, 7 am</span></div>
+<svg id="board" viewBox="0 0 640 372" role="img" aria-label="Accuracy between the points against file size. Team 4 86.44 percent with 1081 MB, team 2 83.69 percent with 1313 MB, team 1 83.08 percent with 3222 MB, team 5 75.86 percent with 41 MB and 74.83 percent with 4.9 MB, team 3 74.06 percent with 1666 MB, team 6 73.73 percent with 109 MB."></svg>
+</div>
+</div>
+<aside class="notes">
+<h4>Say</h4>
+<p>This is the student on the leaderboard. The same network, the same 4.9 MB, trained twice. Taught by the neighbour vote it scores 73.36 %. Taught by the satellite teacher it scores 74.83 %. That is 1.5 points from the teacher alone.</p>
+<p>On the right you see accuracy against file size. The three teams above us use files of 1 to 3 GB. Our single network is 4.9 MB, and it needs no satellite data when it answers.</p>
+<h4>Be honest about</h4>
+<ul>
+<li>The teacher has 83.8 % on our own test and the student has 74.8 % on the board. These are two different tests. And a network of 1.3 million numbers cannot hold a 320 m map of the world.</li>
+<li>We are fourth of six on this board.</li>
+</ul>
+<h4>If they ask</h4>
+<ul>
+<li>How fast is it? One network answers 6.5 million places in about 246 seconds on one processor core, by our own timing.</li>
+<li>Did you tune on the public test points? No. We never read them.</li>
+</ul>
+<h4>Numbers from</h4>
+<p>The public leaderboard on 8 December at about 7 in the morning. It may have changed since.</p>
+</aside>
+<span class="who">Team 5</span><span class="pg"></span></div></section>
+
+<!-- 5 Jonathan's model and the average -->
+<section class="slide"><div class="stage">
+<p class="kicker reveal"><b class="no">05</b>Two ideas, one file</p>
+<h2 class="reveal" style="--i:1">Averaging networks adds one point, then it is flat</h2>
+<div class="cols" style="--c:1fr 1.12fr;--g:2.6em">
+<div>
+<p class="hd reveal" style="--i:2">Jonathan's model</p>
+<ul class="pts s">
+<li class="reveal" style="--i:2"><b>Scale-diverse sine networks</b><span>Seven networks. Each one sees the globe through spherical harmonics of another degree, so each is good at another scale</span></li>
+<li class="reveal" style="--i:3"><b>Averaged class shares</b><span>The file returns the mean of the seven answers</span></li>
+<li class="reveal" style="--i:4"><b>72.90 % from the labels alone</b><span>No outside data, 43 MB</span></li>
+</ul>
+<p class="key reveal" style="--i:5">The same averaging on eight satellite-taught networks gave 75.86 %.</p>
+</div>
+<div class="reveal" style="--i:3">
+<p class="hd">Accuracy between the points against the number of networks in the average</p>
+<svg id="avg" viewBox="0 0 620 318" role="img" aria-label="One network 74.83 percent, two 75.60, three 75.76, five 75.82, six 75.85, eight 75.86 percent."></svg>
+<p class="cap">1.03 points for eight times the size. After five networks nothing more comes.</p>
+</div>
+</div>
+<aside class="notes">
+<h4>Jonathan, this is your slide</h4>
+<p>The left side is written from your method note. Change any word that is not right.</p>
+<h4>Say</h4>
+<p>Jonathan built an ensemble. Seven sine networks, each looking at the globe at another scale, and the file returns the mean of their answers. From the labels alone it scores 72.90 %.</p>
+<p>We then used the same averaging on the satellite-taught networks. Two networks gave 75.60 %, eight gave 75.86 %. That is our best file.</p>
+<h4>Be honest about</h4>
+<ul>
+<li>The average costs eight times the size and eight times the run time for one point. After five networks the curve is flat.</li>
+<li>If a small file matters more than the last point, the single 4.9 MB network is the better answer.</li>
+</ul>
+<h4>If they ask</h4>
+<ul>
+<li>Run time of the eight-network file? About eight times one network, so around 2,000 seconds on one core by our own timing. The server scored it in about a minute.</li>
+<li>How is the average built? The file holds all eight networks. It turns each answer into class shares, takes the mean, and returns it.</li>
+</ul>
+<h4>Numbers from</h4>
+<p>The public leaderboard, our uploads of 8 December.</p>
+</aside>
+<span class="who">Team 5</span><span class="pg"></span></div></section>
+
+<!-- 6 the Overfitter, one network per strip -->
+<section class="slide"><div class="stage">
+<p class="kicker reveal"><b class="no">06</b>The Overfitter</p>
+<h2 class="reveal" style="--i:1">Sixteen small networks give back 99.996 % of the training labels</h2>
+<div class="cols" style="--c:1.3fr 1fr;--g:2.6em">
+<div class="reveal" style="--i:2">
+<p class="hd">Wrong labels per strip of longitude, about 344,000 points each</p>
+<svg id="strips" viewBox="0 0 640 292" role="img" aria-label="Wrong labels in the 16 strips from west to east. 5, 0, 26, 6, 17, 7, 5, 8, 58, 4, 0, 4, 9, 10, 34, 4."></svg>
+</div>
+<div>
+<div class="tiles reveal" style="--n:2;--i:3;gap:1.2em">
+<div class="tile"><div class="v g" style="font-size:1.6em">1,129,088</div><div class="l">wrong labels, our best single file before</div></div>
+<div class="tile"><div class="v k" style="font-size:1.6em">196</div><div class="l">wrong labels of 5,504,940, one network per strip</div></div>
+</div>
+<svg class="reveal" style="--i:4;margin-top:1.1em" viewBox="0 0 470 116" role="img" aria-label="The longitude of a place picks one of 16 strips. Only the network of that strip answers.">
+<text class="t2" x="2" y="13" font-size="13">the longitude of a place picks one of 16 strips</text>
+<g fill="#fff" stroke="#111" stroke-width="1.5"><rect x="2" y="24" width="25" height="25"/><rect x="31" y="24" width="25" height="25"/><rect x="60" y="24" width="25" height="25"/><rect x="89" y="24" width="25" height="25"/><rect x="118" y="24" width="25" height="25"/><rect x="147" y="24" width="25" height="25"/><rect x="176" y="24" width="25" height="25"/><rect x="205" y="24" width="25" height="25"/><rect x="263" y="24" width="25" height="25"/><rect x="292" y="24" width="25" height="25"/><rect x="321" y="24" width="25" height="25"/><rect x="350" y="24" width="25" height="25"/><rect x="379" y="24" width="25" height="25"/><rect x="408" y="24" width="25" height="25"/><rect x="437" y="24" width="25" height="25"/></g>
+<rect x="234" y="24" width="25" height="25" fill="#257de0"/>
+<line x1="246.500" y1="53" x2="246.500" y2="72" stroke="#111" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="116" y="76" width="261" height="36" fill="#111"/>
+<text x="246.500" y="99" text-anchor="middle" font-size="14" font-weight="700" style="fill:#fff">only that strip's network answers</text>
+</svg>
+<ul class="pts s" style="margin-top:.9em">
+<li class="reveal" style="--i:5">Each network learns only its strip, with 4.6 numbers per label instead of 0.24</li>
+<li class="reveal" style="--i:6"><b>94 MB, and last on this board.</b> We kept the file a pure network</li>
+</ul>
+</div>
+</div>
+<aside class="notes">
+<h4>Say</h4>
+<p>The Overfitter asks how many training labels a file gives back, and how small it is. One network of ours got 1.1 million labels wrong. It has only 0.24 numbers per label, so it cannot hold them.</p>
+<p>So we cut the globe into 16 strips of longitude with the same number of points in each. Every strip gets its own network. A place is sent to the network of its strip.</p>
+<p>The result is 196 wrong labels of 5.5 million. Two strips have no mistake at all.</p>
+<h4>Be honest about</h4>
+<ul>
+<li>The file is 94 MB and we are last on this board. Every other team has no wrong label in 2 to 16 MB. We decided to keep our file a pure network, and that costs the place.</li>
+<li>Between the points this file is weak, 63 %. It was trained to give labels back, nothing else.</li>
+</ul>
+<h4>If they ask</h4>
+<ul>
+<li>Is the split a decision tree? The split is fixed before training. It is 15 cut lines in longitude. It only decides which network answers. Every answer comes from a network.</li>
+<li>Why not zero? At the end of training the last few places flip back and forth. More steps or more strips would lower it. The night was over.</li>
+<li>Why 196 here and 197 in the chart? The chart is our own count, 197. The server counts 196. One label falls differently on another machine.</li>
+</ul>
+<h4>Numbers from</h4>
+<p>The logs of the 16 cluster jobs and the server's answer to our upload.</p>
+</aside>
+<span class="who">Team 5</span><span class="pg"></span></div></section>
+
+<!-- 7 limits and next -->
+<section class="slide"><div class="stage">
+<p class="kicker reveal"><b class="no">07</b>Honest limits</p>
+<h2 class="reveal" style="--i:1">What did not work, and what comes next</h2>
+<div class="cols" style="--c:1.15fr 1fr;--g:2.8em">
+<div>
+<p class="hd r reveal" style="--i:2">Did not work</p>
+<ul class="pts s">
+<li class="reveal" style="--i:2"><b>A better teacher reaches the student only in part</b><span>Teacher plus 4.1 points, student plus 0.6</span></li>
+<li class="reveal" style="--i:3"><b>Bigger and longer students were worse between the points</b><span>1,024 waves and twice the steps gave 74.60 %, not 74.83 %</span></li>
+<li class="reveal" style="--i:4"><b>Averaging stops paying after five networks</b><span>75.82 % with five, 75.86 % with eight</span></li>
+</ul>
+</div>
+<div>
+<p class="hd reveal" style="--i:3">Next</p>
+<ul class="pts s">
+<li class="reveal" style="--i:3"><b>A student that holds finer detail</b><span>and is still a pure network</span></li>
+<li class="reveal" style="--i:4"><b>More allowed data for the teacher</b><span>The 320 m layer alone added 2.3 points. Next are finer layers and MODIS reflectance over the year, not tested yet</span></li>
+<li class="reveal" style="--i:5"><b>Every step is one job file</b><span>in our team repository, from the download to the hand-in file</span></li>
+</ul>
+<p class="team reveal" style="--i:6;font-size:1.05em;margin-top:1.4em"><b>Team 5</b>Thank you</p>
+</div>
+</div>
+<aside class="notes">
+<h4>Say</h4>
+<p>Three things did not work as we hoped.</p>
+<ul>
+<li>The teacher got 4.1 points better over the night, from 79.73 % to 83.82 %. The student got only 0.6 points better, from 74.19 % to 74.83 %. The small network is the bottleneck, not the teacher.</li>
+<li>Bigger students learned the training places better and were worse in between.</li>
+<li>Averaging more than five networks gave almost nothing.</li>
+</ul>
+<p>What comes next. First, a student with more room for fine detail that is still a pure network.</p>
+<p>Second, more allowed data for the teacher. We have proof that data helps. The satellite embeddings lifted the vote by 11 points, and the 320 m layer alone added 2.3 points. So finer layers should help again, and so should a second source like MODIS reflectance over the year.</p>
+<h4>Be honest about</h4>
+<ul>
+<li>MODIS is not tested. We fetched a file and could not open it in time. So we do not know how much it adds.</li>
+</ul>
+<h4>If they ask</h4>
+<ul>
+<li>Can others repeat this? Yes. The download, the teacher, the student, the average and the strip networks are each one job file or one script in our repository.</li>
+<li>What would you do with one more day? A longer student training on more in-between places, and the 160 m layer for the teacher.</li>
+</ul>
+</aside>
+<span class="who">Abhishek Singh and Jonathan Hecht</span><span class="pg"></span></div></section>
+
+</main>
+<div id="notes" hidden></div>
+<button id="nbtn" type="button" title="Show or hide the speaker notes (N)">Notes</button>
+<script>
+(function(){
+'use strict';
+var d=document,H=d.documentElement,qs=new URLSearchParams(location.search);
+var still=qs.has('still'),only=parseInt(qs.get('s')||'0',10),check=qs.has('check');
+if(check)still=true;
+var slides=[].slice.call(d.querySelectorAll('.slide')),cur=0,NS='http://www.w3.org/2000/svg';
+var bar=d.getElementById('bar'),notes=d.getElementById('notes');
+var INK='#111',INK2='#5c5c5c',GRID='#dedede',BLUE='#257de0';
+H.classList.add('js');if(still)H.classList.add('still');
+window.addEventListener('error',function(e){H.setAttribute('data-err',(H.getAttribute('data-err')||'')+' | '+e.message)});
+
+function el(n,a,p){var e=d.createElementNS(NS,n),k;for(k in a)e.setAttribute(k,a[k]);if(p)p.appendChild(e);return e}
+function tx(p,x,y,s,a){a=a||{};a.x=x;a.y=y;var t=el('text',a,p);t.textContent=s;return t}
+function tip(e,s){el('title',{},e).textContent=s}
+function pad(n){return(n<10?'0':'')+n}
+function f2(v){return v.toFixed(2)+' %'}
+function nsteps(s){return parseInt(s.getAttribute('data-steps')||'1',10)}
+function stepOf(s){return parseInt(s.getAttribute('data-step')||'1',10)}
+function setStep(s,n){
+  s.setAttribute('data-step',n);
+  [].forEach.call(s.querySelectorAll('[data-at]'),function(e){e.classList.toggle('on',+e.getAttribute('data-at')<=n)});
+  [].forEach.call(s.querySelectorAll('[data-lit]'),function(e){var k=+e.getAttribute('data-lit');e.classList.toggle('lit',k<n);e.classList.toggle('now',k===n)});
+}
+
+/* ===== charts. Every mark is placed from its number, so no mark can sit at a wrong place ===== */
+
+/* slide 3, the teacher. Dots on a cut axis (70 to 86 %), no bars, so the cut does not mislead */
+(function(){
+  var g=d.getElementById('teach');if(!g)return;
+  var rows=[['Neighbour vote alone',72.48,0,0],['Embeddings, 640 m and coarser',81.25,0,0],['joined with the vote',81.54,0,1],['Embeddings, 320 m and coarser',83.56,0,0],['joined with the vote',83.82,1,1]];
+  var x0=268,x1=600,lo=70,hi=86,top=14,bot=262;
+  function X(v){return x0+(v-lo)/(hi-lo)*(x1-x0)}
+  [70,75,80,85].forEach(function(v){
+    el('line',{x1:X(v),y1:top,x2:X(v),y2:bot,stroke:GRID,'stroke-width':1},g);
+    tx(g,X(v),bot+22,v+' %',{'font-size':13,'text-anchor':'middle','class':'t2'});
+  });
+  rows.forEach(function(r,i){
+    var y=38+i*50,me=r[2];
+    el('line',{x1:x0,y1:y,x2:x1,y2:y,stroke:'#ececec','stroke-width':1},g);
+    tx(g,x0-16,y+5,r[0],{'font-size':15,'text-anchor':'end','font-weight':me?700:400,'class':(r[3]&&!me)?'t2':''});
+    var c=el('circle',{cx:X(r[1]),cy:y,r:me?8:6.5,fill:me?BLUE:INK2,stroke:'#fff','stroke-width':2},g);
+    tip(c,r[0]+', '+f2(r[1]));
+    tx(g,X(r[1])+(me?15:13),y+5,f2(r[1]),{'font-size':me?17:15,'font-weight':700});
+  });
+  tx(g,x0,bot+44,'the axis starts at 70 %',{'font-size':12,'class':'t2'});
+})();
+
+/* slide 4, accuracy against file size on a log axis. Team names sit next to the dots */
+(function(){
+  var g=d.getElementById('board');if(!g)return;
+  var pts=[['Team 4',1081.07,86.44,0,'l'],['Team 2',1313.14,83.69,0,'l'],['Team 1',3221.95,83.08,0,'r'],
+           ['Team 5, eight networks',41.04,75.86,1,'t'],['Team 5, one network',4.918,74.83,1,'b'],
+           ['Team 3',1665.85,74.06,0,'r'],['Team 6',109.47,73.73,0,'b']];
+  var x0=58,x1=574,y0=16,y1=318;
+  function X(mb){return x0+Math.log(mb)/Math.LN10/4*(x1-x0)}
+  function Y(v){return y1-(v-70)/20*(y1-y0)}
+  [70,75,80,85,90].forEach(function(v){
+    el('line',{x1:x0,y1:Y(v),x2:x1,y2:Y(v),stroke:GRID,'stroke-width':1},g);
+    tx(g,x0-10,Y(v)+4,v+' %',{'font-size':13,'text-anchor':'end','class':'t2'});
+  });
+  [[1,'1 MB'],[10,'10 MB'],[100,'100 MB'],[1000,'1 GB'],[10000,'10 GB']].forEach(function(t){
+    el('line',{x1:X(t[0]),y1:y1,x2:X(t[0]),y2:y1+6,stroke:INK,'stroke-width':1.5},g);
+    tx(g,X(t[0]),y1+24,t[1],{'font-size':13,'text-anchor':'middle','class':'t2'});
+  });
+  el('line',{x1:x0,y1:y1,x2:x1,y2:y1,stroke:INK,'stroke-width':1.5},g);
+  tx(g,x1,y1+46,'file size, each step is ten times more',{'font-size':12,'text-anchor':'end','class':'t2'});
+  pts.forEach(function(p){
+    var x=X(p[1]),y=Y(p[2]),me=p[3],lab=p[0]+'  '+f2(p[2]),a={'font-size':me?15:14,'font-weight':me?700:400};
+    var c=el('circle',{cx:x,cy:y,r:me?8:6.5,fill:me?BLUE:INK2,stroke:'#fff','stroke-width':2},g);
+    tip(c,p[0]+', '+f2(p[2])+', '+(p[1]>=1000?(p[1]/1000).toFixed(2)+' GB':p[1].toFixed(1)+' MB'));
+    if(p[4]==='l'){a['text-anchor']='end';tx(g,x-13,y+5,lab,a)}
+    else if(p[4]==='r'){a['text-anchor']='start';tx(g,x+13,y+5,lab,a)}
+    else if(p[4]==='t'){a['text-anchor']='middle';tx(g,x,y-15,lab,a)}
+    else{a['text-anchor']='middle';tx(g,x,y+25,lab,a)}
+  });
+})();
+
+/* slide 5, the average. A line because the x axis is a count that grows */
+(function(){
+  var g=d.getElementById('avg');if(!g)return;
+  var pts=[[1,74.83],[2,75.60],[3,75.76],[5,75.82],[6,75.85],[8,75.86]],lab={1:'r',2:'t',8:'t'};
+  var x0=70,x1=590,y0=20,y1=262,lo=74.5,hi=76;
+  function X(n){return x0+(n-1)/7*(x1-x0)}
+  function Y(v){return y1-(v-lo)/(hi-lo)*(y1-y0)}
+  [74.5,75,75.5,76].forEach(function(v){
+    el('line',{x1:x0-14,y1:Y(v),x2:x1+14,y2:Y(v),stroke:GRID,'stroke-width':1},g);
+    tx(g,x0-22,Y(v)+4,v.toFixed(1)+' %',{'font-size':13,'text-anchor':'end','class':'t2'});
+  });
+  for(var n=1;n<=8;n++)tx(g,X(n),y1+24,String(n),{'font-size':13,'text-anchor':'middle','class':'t2'});
+  tx(g,x1+14,y1+46,'networks in the average',{'font-size':12,'text-anchor':'end','class':'t2'});
+  var dstr='',len=0,px,py;
+  pts.forEach(function(p,i){var x=X(p[0]),y=Y(p[1]);dstr+=(i?'L':'M')+x.toFixed(1)+' '+y.toFixed(1);if(i)len+=Math.sqrt((x-px)*(x-px)+(y-py)*(y-py));px=x;py=y});
+  var path=el('path',{d:dstr,fill:'none',stroke:BLUE,'stroke-width':2.5,'stroke-linejoin':'round','stroke-linecap':'round','class':'ln'},g);
+  path.style.strokeDasharray=len.toFixed(1);path.style.setProperty('--len',len.toFixed(1));
+  pts.forEach(function(p){
+    var x=X(p[0]),y=Y(p[1]),c=el('circle',{cx:x,cy:y,r:6.5,fill:BLUE,stroke:'#fff','stroke-width':2},g);
+    tip(c,p[0]+(p[0]===1?' network, ':' networks, ')+f2(p[1]));
+    if(lab[p[0]]==='t')tx(g,x,y-14,f2(p[1]),{'font-size':15,'font-weight':700,'text-anchor':'middle'});
+    if(lab[p[0]]==='r')tx(g,x+14,y+5,f2(p[1]),{'font-size':15,'font-weight':700});
+  });
+})();
+
+/* slide 6, wrong labels per strip. Thin bars that start at zero */
+(function(){
+  var g=d.getElementById('strips');if(!g)return;
+  var v=[5,0,26,6,17,7,5,8,58,4,0,4,9,10,34,4],x0=62,x1=626,base=236,top=24,max=60,w=16;
+  function Y(n){return base-n/max*(base-top)}
+  [0,20,40,60].forEach(function(n){
+    el('line',{x1:x0-6,y1:Y(n),x2:x1,y2:Y(n),stroke:n?GRID:INK,'stroke-width':n?1:1.5},g);
+    tx(g,x0-14,Y(n)+4,String(n),{'font-size':13,'text-anchor':'end','class':'t2'});
+  });
+  var step=(x1-x0)/v.length;
+  v.forEach(function(n,k){
+    var cx=x0+step*(k+.5),x=cx-w/2,y=Y(n),r=Math.min(4,(base-y)/2),b;
+    if(n>0){
+      b=el('path',{d:'M'+x+' '+base+'V'+(y+r)+'Q'+x+' '+y+' '+(x+r)+' '+y+'H'+(x+w-r)+'Q'+(x+w)+' '+y+' '+(x+w)+' '+(y+r)+'V'+base+'Z',fill:BLUE,'class':'growy'},g);
+      b.setAttribute('style','--i:'+k);
+    }else{
+      b=el('rect',{x:x,y:base-2.5,width:w,height:2.5,fill:BLUE},g);
+    }
+    tip(b,'strip '+(k+1)+', '+n+' wrong');
+    if(n>=26||n===0)tx(g,cx,y-8,String(n),{'font-size':15,'font-weight':700,'text-anchor':'middle'});
+    tx(g,cx,base+20,String(k+1),{'font-size':12,'text-anchor':'middle','class':'t2'});
+  });
+  tx(g,x0,base+44,'strips from west to east, our own count, 197 in all',{'font-size':12,'class':'t2'});
+})();
+
+/* numbers that count up once, with steps that get smaller, and land on the exact value */
+function count(e){
+  if(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  var to=parseFloat(e.getAttribute('data-to')),dec=+(e.getAttribute('data-dec')||0),t0=0,dur=900;
+  function f(v){return v.toLocaleString('en-US',{minimumFractionDigits:dec,maximumFractionDigits:dec})}
+  function tick(t){if(!t0)t0=t;var p=Math.min(1,(t-t0)/dur),q=1-Math.pow(1-p,3);e.textContent=f(to*q);if(p<1)requestAnimationFrame(tick);else e.textContent=f(to)}
+  requestAnimationFrame(tick);
+}
+
+function fillNotes(){var n=slides[cur].querySelector('.notes');notes.innerHTML='<h4>Slide '+(cur+1)+' of '+slides.length+'</h4>'+(n?n.innerHTML:'<p>No notes.</p>');notes.scrollTop=0}
+function toggleNotes(){notes.hidden=!notes.hidden;if(!notes.hidden)fillNotes()}
+function ui(){bar.style.transform='scaleX('+((cur+1)/slides.length)+')';if(!notes.hidden)fillNotes()}
+function enter(s){
+  if(!s.classList.contains('visible')){s.classList.add('visible');if(!still)[].forEach.call(s.querySelectorAll('.count'),count)}
+  if(!s.getAttribute('data-step'))setStep(s,still?nsteps(s):1);
+}
+function go(i){cur=Math.max(0,Math.min(slides.length-1,i));enter(slides[cur]);slides[cur].scrollIntoView({behavior:'auto',block:'start'});ui()}
+function next(){var s=slides[cur],n=stepOf(s);if(n<nsteps(s))setStep(s,n+1);else if(cur<slides.length-1){setStep(slides[cur+1],1);go(cur+1)}}
+function prev(){var s=slides[cur],n=stepOf(s);if(n>1)setStep(s,n-1);else if(cur>0){setStep(slides[cur-1],nsteps(slides[cur-1]));go(cur-1)}}
+
+slides.forEach(function(s,i){
+  var p=s.querySelector('.pg');if(p)p.textContent=pad(i+1)+' / '+pad(slides.length);
+  var k=s.querySelector('.kicker .no');if(k)k.textContent=pad(i+1);
+});
+if(still){
+  slides.forEach(function(s,i){s.classList.add('visible');setStep(s,nsteps(s));if(only&&i!==only-1)s.style.display='none'});
+}else if('IntersectionObserver' in window){
+  var io=new IntersectionObserver(function(es){es.forEach(function(en){if(en.isIntersecting){cur=slides.indexOf(en.target);enter(en.target);ui()}})},{threshold:.55});
+  slides.forEach(function(s){io.observe(s)});
+}else{slides.forEach(enter)}
+ui();
+
+d.addEventListener('keydown',function(e){
+  if(e.altKey||e.ctrlKey||e.metaKey)return;
+  var k=e.key;
+  if(k==='ArrowRight'||k==='ArrowDown'||k==='PageDown'||k===' '||k==='Enter'){e.preventDefault();next()}
+  else if(k==='ArrowLeft'||k==='ArrowUp'||k==='PageUp'||k==='Backspace'){e.preventDefault();prev()}
+  else if(k==='Home'){e.preventDefault();setStep(slides[0],1);go(0)}
+  else if(k==='End'){e.preventDefault();var L=slides.length-1;setStep(slides[L],nsteps(slides[L]));go(L)}
+  else if(k==='n'||k==='N'){toggleNotes()}
+  else if(k==='f'||k==='F'){if(d.fullscreenElement)d.exitFullscreen();else if(H.requestFullscreen)H.requestFullscreen()}
+});
+d.querySelector('main').addEventListener('click',function(e){if(e.target.closest('a,button'))return;next()});
+d.getElementById('nbtn').addEventListener('click',toggleNotes);
+window.addEventListener('beforeprint',function(){slides.forEach(function(s){s.classList.add('visible');setStep(s,nsteps(s))})});
+
+/* team5_talk.html?check writes a fit report into the page. It lists every element that leaves its slide */
+if(check){window.addEventListener('load',function(){
+  var out={viewport:innerWidth+'x'+innerHeight,err:H.getAttribute('data-err')||'',slides:[]};
+  slides.forEach(function(s,i){
+    var st=s.querySelector('.stage'),R=st.getBoundingClientRect(),bad=[];
+    [].forEach.call(st.querySelectorAll('*'),function(e){
+      if(e.closest('.notes')||e.closest('defs')||e.tagName==='title')return;
+      var r=e.getBoundingClientRect();if(!r.width&&!r.height)return;
+      var o=Math.max(r.right-R.right,r.bottom-R.bottom,R.left-r.left,R.top-r.top);
+      if(o>1.5)bad.push((e.tagName+'.'+(e.getAttribute('class')||'')).slice(0,40)+' out by '+Math.round(o)+'px "'+(e.textContent||'').trim().slice(0,30)+'"');
+    });
+    /* texts of one chart that run into each other */
+    var hit=[];
+    [].forEach.call(st.querySelectorAll('svg'),function(sv){
+      var ts=[].slice.call(sv.querySelectorAll('text')).map(function(t){return [t,t.getBoundingClientRect()]});
+      for(var a=0;a<ts.length;a++)for(var b=a+1;b<ts.length;b++){
+        var p=ts[a][1],q=ts[b][1];
+        if(p.width&&q.width&&p.left<q.right-1&&q.left<p.right-1&&p.top<q.bottom-2&&q.top<p.bottom-2)hit.push('"'+ts[a][0].textContent.slice(0,22)+'" on "'+ts[b][0].textContent.slice(0,22)+'"');
+      }
+    });
+    var last=null;[].forEach.call(st.children,function(c){if(!c.matches('.notes,.pg,.who'))last=c});
+    var room=last?Math.round(R.bottom-last.getBoundingClientRect().bottom):0;
+    out.slides.push({n:i+1,stage:Math.round(R.width)+'x'+Math.round(R.height),room_below_px:room,out:bad.slice(0,8),text_on_text:hit.slice(0,8)});
+  });
+  var pre=d.createElement('pre');pre.id='check';pre.textContent=JSON.stringify(out);d.body.appendChild(pre);
+})}
+})();
+</script>
+</body>
+</html>
